@@ -1,0 +1,28 @@
+{
+  "name": "cs2106-travel-agent",
+  "version": "0.1.0",
+  "private": true,
+  "description": "基于 Pi Agent 与高德地图 API 的出行规划智能体",
+  "type": "module",
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "scripts": {
+    "chat": "tsx src/index.ts",
+    "ask": "tsx src/index.ts --ask",
+    "check:amap": "tsx src/scripts/check-amap.ts",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.test.json",
+    "build": "tsc",
+    "start": "node dist/index.js",
+    "test": "node --import tsx --test tests/*.test.ts"
+  },
+  "dependencies": {
+    "@earendil-works/pi-coding-agent": "1.6.1",
+    "typebox": "1.3.27"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "tsx": "^4.23.15",
+    "typescript": "^5.9.0"
+  }
+}

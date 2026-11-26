@@ -1,0 +1,136 @@
+/** 高德坐标系：GCJ-02，格式为 "经度,纬度" */
+export interface LngLat {
+  lng: number;
+  lat: number;
+}
+
+export function formatLngLat(point: LngLat): string {
+  return `${point.lng.toFixed(6)},${point.lat.toFixed(6)}`;
+}
+
+export type RouteMode = "driving" | "walking" | "bicycling" | "transit";
+
+export interface GeocodeResult {
+  formattedAddress: string;
+  location: LngLat;
+  province?: string;
+  city?: string;
+  district?: string;
+  adcode?: string;
+  /** 城市电话区号，公交/地铁规划接口需要它作为 city 参数 */
+  citycode?: string;
+  level?: string;
+}
+
+export interface AddressComponent {
+  formattedAddress: string;
+  location: LngLat;
+  province?: string;
+  city?: string;
+  district?: string;
+  township?: string;
+  street?: string;
+  adcode?: string;
+}
+
+export interface PoiSummary {
+  id: string;
+  name: string;
+  location: LngLat;
+  type?: string;
+  typecode?: string;
+  address?: string;
+  tel?: string;
+  city?: string;
+  district?: string;
+  distanceMeters?: number;
+  rating?: number;
+  costYuan?: number;
+  openTime?: string;
+  photoUrl?: string;
+  tag?: string;
+}
+
+export interface RouteStep {
+  instruction: string;
+  distanceMeters: number;
+  durationSeconds?: number;
+  polyline?: string;
+}
+
+export type TransitLegMode = "walk" | "bus" | "subway" | "railway" | "taxi" | "other";
+
+export interface TransitLeg {
+  mode: TransitLegMode;
+  description: string;
+  distanceMeters?: number;
+  durationSeconds?: number;
+  lineName?: string;
+  fromStop?: string;
+  toStop?: string;
+  stopCount?: number;
+}
+
+export interface RoutePlan {
+  mode: RouteMode;
+  distanceMeters: number;
+  durationSeconds: number;
+  /** 完整路线坐标串，可直接用于静态地图的 paths 参数 */
+  polyline: string;
+  steps?: RouteStep[];
+  legs?: TransitLeg[];
+  transfers?: number;
+  costYuan?: number;
+  walkingDistanceMeters?: number;
+  /** taxi 段的费用与时长（公交方案内的高德预估） */
+  taxi?: { costYuan?: number; durationSeconds?: number };
+}
+
+export interface WeatherDay {
+  date: string;
+  week?: string;
+  dayWeather?: string;
+  nightWeather?: string;
+  dayTempC?: number;
+  nightTempC?: number;
+  dayWind?: string;
+  nightWind?: string;
+  dayPower?: string;
+  nightPower?: string;
+}
+
+export interface WeatherLive {
+  weather?: string;
+  temperatureC?: number;
+  windDirection?: string;
+  windPower?: string;
+  humidity?: number;
+  reportTime?: string;
+}
+
+export interface WeatherReport {
+  city?: string;
+  province?: string;
+  reportTime?: string;
+  days: WeatherDay[];
+  live?: WeatherLive;
+}
+
+export interface StaticMapOptions {
+  center?: LngLat;
+  zoom?: number;
+  width?: number;
+  height?: number;
+  /** 1 或 2，2 表示高清（像素翻倍） */
+  scale?: 1 | 2;
+  markers?: StaticMapMarker[];
+  /** 按顺序连成一条线，静态地图只支持一条 path */
+  path?: LngLat[];
+}
+
+export interface StaticMapMarker {
+  location: LngLat;
+  label?: string;
+  /** 形如 "0xFF0000" 或 "FF0000" */
+  color?: string;
+}

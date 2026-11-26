@@ -1,0 +1,95 @@
+import {
+  createAgentSession,
+  DefaultResourceLoader,
+  getAgentDir,
+  SessionManager,
+  type AgentSession,
+  type ToolDefinition,
+} from "@earendil-works/pi-coding-agent";
+import { AmapClient } from "../amap/client.js";
+import { loadAppConfig, type AppConfig } from "../config.js";
+import { createAmapTools } from "../tools/index.js";
+import { createModelRuntime, resolveModel } from "./model.js";
+import { TRAVEL_AGENT_SYSTEM_PROMPT } from "./system-prompt.js";
+
+export interface CreateTravelSessionOptions {
+  config?: AppConfig;
+  /** 是否把会话持久化到 Pi 的 session 目录，默认内存态 */
+  persistSession?: boolean;
+  /** 覆盖系统提示词，仅供实验对比使用 */
+  systemPrompt?: string;
+}
+
+export interface TravelSession {
+  session: AgentSession;
+  config: AppConfig;
+  amap: AmapClient;
+  tools: ToolDefinition[];
+  dispose(): void;
+}
+
+/**
+ * 组装完整的出行 Agent：
+ * 配置 → 高德客户端 → 工具集 → 模型运行时 → Pi 会话。
+ *
+ * 后续接 Web 服务时，直接复用这个工厂，每个用户会话创建一个实例。
+ */
+export async function createTravelSession(
+  options: CreateTravelSessionOptions = {},
+): Promise<TravelSession> {
+  const config = options.config ?? loadAppConfig();
+
+  const amap = new AmapClient({
+    key: config.amap.key,
+    baseUrl: config.amap.baseUrl,
+    qps: config.amap.qps,
+    timeoutMs: config.amap.timeoutMs,
+  });
+
+  const tools = createAmapTools({
+    amap,
+    dataDir: config.dataDir,
+    projectRoot: config.projectRoot,
+  });
+
+  const modelRuntime = await createModelRuntime(config);
+  const model = await resolveModel(modelRuntime, config);
+
+  // 运行期 Agent 只使用本项目的旅行提示词与工具，不加载编码类技能和 AGENTS.md，
+  // 保证行为可复现。需要引入 Pi skills 时，把 noSkills 改为 false 即可。
+  const resourceLoader = new DefaultResourceLoader({
+    cwd: config.projectRoot,
+    agentDir: getAgentDir(),
+    noExtensions: true,
+    noSkills: true,
+    noPromptTemplates: true,
+    noThemes: true,
+    noContextFiles: true,
+    systemPromptOverride: () => options.systemPrompt ?? TRAVEL_AGENT_SYSTEM_PROMPT,
+    appendSystemPromptOverride: () => [],
+  });
+  await resourceLoader.reload();
+
+  const sessionManager = options.persistSession
+    ? SessionManager.create(config.projectRoot)
+    : SessionManager.inMemory(config.projectRoot);
+
+  const { session } = await createAgentSession({
+    cwd: config.projectRoot,
+    modelRuntime,
+    model,
+    thinkingLevel: "medium",
+    noTools: "builtin",
+    customTools: tools,
+    resourceLoader,
+    sessionManager,
+  });
+
+  return {
+    session,
+    config,
+    amap,
+    tools,
+    dispose: () => session.dispose(),
+  };
+}
