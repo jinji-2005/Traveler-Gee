@@ -149,13 +149,76 @@ test(tools): 覆盖公交规划缺少 citycode 的报错分支
 
 ## 6. 分支与 PR
 
-- `main` 保持可运行。
-- 开发分支：`feat/<主题>`、`fix/<主题>`、`docs/<主题>`，例如 `feat/agent-web-api`。
-- PR 描述必须包含三块：
-  1. **变更**：改了什么，为什么
-  2. **验证**：跑了哪些命令，结果如何（贴 `check:amap` 输出更佳）
-  3. **影响**：是否影响工具 schema / 提示词 / 文档
-- 合并前至少一名组员 review。课程作业不追求形式，但**不要直接 push main**。
+### 6.1 分支
+
+- `main` 必须始终可运行：`npm run typecheck && npm test` 随时能过。
+- 不允许直接 push `main`，所有改动走 PR（包括文档和紧急修复）。
+- 从最新的 `main` 切分支，命名：
+
+| 前缀 | 用途 | 示例 |
+|---|---|---|
+| `feat/` | 新功能 | `feat/web-sse` |
+| `fix/` | 缺陷修复 | `fix/qps-retry` |
+| `docs/` | 纯文档 | `docs/pr-template` |
+| `refactor/` | 不改变行为的重构 | `refactor/amap-normalize` |
+| `hotfix/` | 紧急修复（同样走 PR） | `hotfix/key-leak` |
+
+分支名用小写短横线，不要用中文、空格和日期。
+
+### 6.2 PR 粒度：一个 PR 只实现一个基本功能
+
+这是硬性要求，不是建议。
+
+**「一个基本功能」的判断标准**：能用一句话说清楚，并且可以独立验证、独立回滚。
+
+- 好例子：新增 `amap_weather` 工具；接入 Web SSE 事件流；支持多日行程编排；补齐公交规划的错误码。
+- 反例：新增天气工具 + 顺手重构 `amap/` + 改了系统提示词；给所有文件加注释；升级依赖并调整代码风格。
+
+具体要求：
+
+- **单个 PR 的有效改动控制在 400 行以内**（不含 `package-lock.json`、生成物、纯移动文件）。超过就拆成多个 PR。
+- 不相关的格式化、重命名、依赖升级**单独开 PR**，不要夹带。
+- 一个 PR 只解决一个 issue / 一个待办。如果开发过程中发现别的问题，记到 `docs/dev-log.md` 的待办里，另开分支。
+- 允许例外的只有两种情况：修复因本次改动引入的 bug；补充本次改动必需的文档和测试。
+
+### 6.3 标准流程
+
+1. `git switch main && git pull`，确认本地是最新。
+2. `git switch -c feat/<主题>`。
+3. 开发，同步更新文档与测试。
+4. 本地跑：`npm run typecheck && npm test`；涉及高德改动再加 `npm run check:amap`。
+5. 按第 5 节规范提交（可以多个提交，但都属于同一个功能）。
+6. push 分支，开 PR，使用 `.github/PULL_REQUEST_TEMPLATE.md`。
+7. 至少一名组员 review；**作者不能自己批准自己的 PR**。
+8. CI / 本地检查通过后 **Squash merge** 到 `main`，删除已合并分支。
+
+### 6.4 PR 描述必须写清楚
+
+模板见 [`.github/PULL_REQUEST_TEMPLATE.md`](.github/PULL_REQUEST_TEMPLATE.md)，六块缺一不可：
+
+1. **这个 PR 做了什么**：一句话。
+2. **为什么**：对应的需求 / issue / dev-log 待办。
+3. **怎么验证的**：命令 + 结果，涉及高德就贴 `check:amap` 输出，涉及界面就贴截图。
+4. **影响面**：是否改了工具 schema、系统提示词、环境变量、依赖。
+5. **风险与回滚**：最坏情况是什么，怎么退回去。
+6. **文档与测试**：改了哪些文档，加了哪些用例。
+
+### 6.5 Review 关注点
+
+Reviewer 按顺序看：
+
+1. 功能是否真的实现了 PR 描述里的那一件事，有没有夹带。
+2. 错误路径：高德失败、参数非法、模型传错坐标时会发生什么。
+3. 密钥有没有被写进代码或日志。
+4. 新增工具是否同步了 `docs/amap-tools.md` 和 `EXPECTED_TOOLS`。
+5. 测试是否覆盖了新分支，而不是只测 happy path。
+
+### 6.6 合并规则
+
+- Squash merge，合并后的提交信息沿用 PR 标题（同样遵守第 5 节格式）。
+- 禁止对 `main` 执行 `force push`。
+- 合并后删除远程分支，本地 `git branch -d`。
+- 如果 PR 超过一周没合并，先 rebase 到最新 `main` 再继续。
 
 ---
 
