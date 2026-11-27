@@ -26,6 +26,7 @@ export interface CreateTravelSessionOptions {
   systemPrompt?: string;
   /** 复用外部行程存储（Web 服务层需要订阅变更），默认内部新建 */
   tripStore?: TripPlanStore;
+  requirePlanApproval?: boolean;
 }
 
 export interface TravelSession {
@@ -35,7 +36,7 @@ export interface TravelSession {
   tools: ToolDefinition[];
   tripStore: TripPlanStore;
   planning: PlanningRoutes;
-  prompt(text: string): Promise<void>;
+  prompt(text: string, signal?: AbortSignal): Promise<void>;
   dispose(): void;
 }
 
@@ -60,6 +61,7 @@ export async function createTravelSession(
     projectRoot: config.projectRoot,
     tripStore,
     planning,
+    requirePlanApproval: options.requirePlanApproval,
   });
 
   const modelRuntime = await createModelRuntime(config);
@@ -104,12 +106,14 @@ export async function createTravelSession(
     tools,
     tripStore,
     planning,
-    async prompt(text) {
+    async prompt(text, signal) {
+      signal?.throwIfAborted();
       await session.sendCustomMessage({
         customType: "travel_workspace",
         display: false,
         content: buildTravelContext(tripStore.snapshot()),
       }, { deliverAs: "nextTurn" });
+      signal?.throwIfAborted();
       await withAmapTurnBudget(config.amap.turnRequestLimit ?? 48, () => session.prompt(text));
     },
     dispose: () => session.dispose(),

@@ -1,3 +1,4 @@
+import { createRecordRequirementsTool } from "./itinerary/requirements.js";
 import { createHotelSearchTool, createHotelSelectTool } from "./hotel/tools.js";
 import { createInspectPlanTool } from "./itinerary/inspect.js";
 import type { PlanningRoutes } from "../planning/route.js";
@@ -23,6 +24,7 @@ export interface AmapToolDeps {
   projectRoot: string;
   tripStore: TripPlanStore;
   planning?: PlanningRoutes;
+  requirePlanApproval?: boolean;
 }
 
 /**
@@ -45,7 +47,8 @@ export function createTravelTools(deps: AmapToolDeps): ToolDefinition[] {
     ...destination,
     createHotelSearchTool(deps.amap, deps.tripStore),
     ...transportation,
-    createTripPlanTool(deps.tripStore, deps.planning),
+    createTripPlanTool(deps.tripStore, deps.planning, deps.requirePlanApproval),
+    createRecordRequirementsTool(deps.tripStore),
     ...(deps.planning ? [
       createInspectPlanTool(deps.tripStore, deps.planning),
       createHotelSelectTool(deps.tripStore, deps.planning),

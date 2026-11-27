@@ -1,7 +1,7 @@
 import type { PlanLegsResponse } from "./routes.js";
 import { assertDayTimes, assertLockedStops } from "../planning/validate.js";
 import { randomUUID } from "node:crypto";
-import type { TripDay, TripPlan, TripPlanDraft, TripPlanPatch, TravelWorkspace, TripRequirements, SavedPlace, HotelCandidate } from "./types.js";
+import type { TripDay, TripPlan, TripPlanDraft, TripPlanPatch, TravelWorkspace, TripRequirements, SavedPlace, HotelCandidate, PlanProposal } from "./types.js";
 
 /** 每个会话最多保留的方案数，超出后淘汰最早创建的 */
 const MAX_PLANS_PER_SESSION = 8;
@@ -40,6 +40,7 @@ export class TripPlanStore {
   private savedPlaces: SavedPlace[] = [];
   private hotelCandidates: HotelCandidate[] = [];
   private selectedHotel: HotelCandidate | null = null;
+  private proposal: PlanProposal | null = null;
 
   /** 酒店选择应用于当前方案，固定酒店停留点保留原样。 */
   selectHotel(hotelId: string, expectedRevision: number): TripPlan | undefined {
@@ -91,6 +92,7 @@ export class TripPlanStore {
       requirements: this.requirements,
       plans: this.list(),
       activePlanId: this.selectedId,
+      planProposal: this.proposal,
       savedPlaces: this.savedPlaces,
       hotelCandidates: this.hotelCandidates,
       selectedHotel: this.selectedHotel,
@@ -104,7 +106,18 @@ export class TripPlanStore {
     if (expectedRevision !== this.revision) throw new WorkspaceConflictError();
     const changed: Array<keyof TravelWorkspace> = [];
     if (patch.requirements) {
-      this.requirements = structuredClone({ ...this.requirements, ...patch.requirements });
+      const next = { ...this.requirements, ...patch.requirements };
+      for (const date of [next.startDate, next.endDate]) {
+        if (date === undefined) continue;
+        const parsed = new Date(date + "T00:00:00Z");
+        if (Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== date) {
+          throw new Error("旅行日期无效，请使用有效的 YYYY-MM-DD");
+        }
+      }
+      if (next.startDate && next.endDate && next.startDate > next.endDate) {
+        throw new Error("旅行结束日期应晚于或等于开始日期");
+      }
+      this.requirements = structuredClone(next);
       changed.push("requirements");
     }
     if (patch.savedPlaces) {
@@ -146,6 +159,11 @@ export class TripPlanStore {
    * 新建方案会成为当前选中方案，方便前端直接展示。
    */
   save(draft: TripPlanDraft, planId?: string, source: PlanSource = "agent"): TripPlan {
+    return this.prepareSave(draft, planId).commit(undefined, source);
+  }
+
+  /** 先生成经校验的方案，供异步核验成功后一次性提交。 */
+  prepareSave(draft: TripPlanDraft, planId?: string) {
     const now = new Date().toISOString();
     const existing = planId ? this.plans.get(planId) : undefined;
     if (planId && !existing) {
@@ -167,14 +185,21 @@ export class TripPlanStore {
       updatedAt: now,
     };
 
-    this.plans.set(id, plan);
-    this.evictOverflow();
-    const select = this.selectedId === null || !this.plans.has(this.selectedId);
-    if (select) this.selectedId = id;
-    this.revision += 1;
-    this.emit({ type: "plan_saved", plan, source });
-    if (select) this.emit({ type: "plan_selected", planId: id });
-    return plan;
+    return {
+      plan,
+      commit: (routes?: PlanLegsResponse, source: PlanSource = "agent"): TripPlan => {
+        if (this.plans.get(id)?.revision !== existing?.revision) throw new WorkspaceConflictError();
+        const saved = routes ? { ...plan, routes } : plan;
+        this.plans.set(id, saved);
+        this.evictOverflow();
+        const select = this.selectedId === null || !this.plans.has(this.selectedId);
+        if (select) this.selectedId = id;
+        this.revision += 1;
+        this.emit({ type: "plan_saved", plan: saved, source });
+        if (select) this.emit({ type: "plan_selected", planId: id });
+        return saved;
+      },
+    };
   }
 
   /**
@@ -182,12 +207,23 @@ export class TripPlanStore {
    * 与 save 分开，是为了让事件带上 source="user"，服务层据此同步给 Agent。
    */
   update(planId: string, patch: TripPlanPatch, source: PlanSource = "user"): TripPlan {
+    const plan = this.previewUpdate(planId, patch);
+    this.plans.set(planId, plan);
+    this.revision += 1;
+    this.emit({ type: "plan_saved", plan, source });
+    return plan;
+  }
+
+  /** 预览版本更新，复用编辑校验且不写入行程。 */
+  previewUpdate(planId: string, patch: TripPlanPatch): TripPlan {
     const existing = this.plans.get(planId);
     if (!existing) throw new Error(`方案 ${planId} 不存在`);
+    if (patch.revision !== undefined && patch.revision !== existing.revision) throw new WorkspaceConflictError();
 
-    const now = new Date().toISOString();
-    const plan: TripPlan = {
+    return {
       ...existing,
+      citycode: patch.citycode ?? existing.citycode,
+      transportMode: patch.transportMode ?? existing.transportMode,
       title: patch.title ?? existing.title,
       summary: patch.summary === null ? undefined : (patch.summary ?? existing.summary),
       budgetYuan:
@@ -195,12 +231,33 @@ export class TripPlanStore {
       days: patch.days ? buildDays(planId, patch.days, existing) : existing.days,
       routes: undefined,
       revision: existing.revision + 1,
-      updatedAt: now,
+      updatedAt: new Date().toISOString(),
     };
+  }
 
-    this.plans.set(planId, plan);
-    this.revision += 1;
-    this.emit({ type: "plan_saved", plan, source });
+  /** 读取当前等待确认的建议。 */
+  getProposal(): PlanProposal | null {
+    return this.proposal;
+  }
+
+  /** 只有基于当前已选版本的调整可以进入待确认状态。 */
+  stageProposal(proposal: PlanProposal): void {
+    if (this.selectedId !== proposal.plan.id ||
+        this.plans.get(proposal.plan.id)?.revision !== proposal.baseRevision) throw new WorkspaceConflictError();
+    this.proposal = proposal;
+    this.touch(["planProposal"]);
+  }
+
+  /** 用户可拒绝建议，或用可选的编辑内容覆盖建议后应用。 */
+  decideProposal(id: string, action: "apply" | "reject", edits?: TripPlanPatch): TripPlan | null | undefined {
+    const proposal = this.proposal;
+    if (proposal?.id !== id) return undefined;
+    if (action === "apply" && this.selectedId !== proposal.plan.id) throw new WorkspaceConflictError();
+    const plan = action === "apply"
+      ? this.update(proposal.plan.id, { ...proposal.plan, ...edits, revision: proposal.baseRevision }, "user")
+      : null;
+    this.proposal = null;
+    this.touch(["planProposal"]);
     return plan;
   }
 
@@ -229,7 +286,8 @@ export class TripPlanStore {
     this.savedPlaces = [];
     this.hotelCandidates = [];
     this.selectedHotel = null;
-    this.touch(["plans", "activePlanId", "requirements", "savedPlaces", "hotelCandidates", "selectedHotel"]);
+    this.proposal = null;
+    this.touch(["plans", "activePlanId", "requirements", "savedPlaces", "hotelCandidates", "selectedHotel", "planProposal"]);
   }
 
   private evictOverflow(): void {
@@ -264,7 +322,9 @@ function buildDays(
 ): TripDay[] {
   const seen = new Set<string>();
 
-  const locked = new Set(existing?.days.flatMap((day) => day.stops.filter((stop) => stop.locked).map((stop) => stop.id)));
+  const previousStops = existing?.days.flatMap((day) => day.stops) ?? [];
+  const reserved = new Set(previousStops.map((stop) => stop.id));
+  const locked = new Set(previousStops.filter((stop) => stop.locked).map((stop) => stop.id));
   const result = days.map((day, dayIndex) => ({
     label: day.label,
     date: day.date,
@@ -273,7 +333,7 @@ function buildDays(
       if (!id) {
         id = `${planId}:d${dayIndex}:s${stopIndex}`;
       }
-      if (seen.has(id) || (!stop.id && locked.has(id))) {
+      if (seen.has(id) || (!stop.id && reserved.has(id))) {
         id = `${id}-${randomUUID().slice(0, 8)}`;
       }
       seen.add(id);

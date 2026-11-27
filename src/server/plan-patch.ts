@@ -39,7 +39,7 @@ function requiredString(value: unknown, field: string, max: number): string {
 
 /**
  * 校验网页提交的方案修改。
- * 只做结构与长度校验；业务约束（比如时间递增）交给用户和 Agent 判断。
+ * 只做结构与长度校验；时间冲突和固定活动由存储校验。
  */
 export function parsePlanPatch(body: unknown): TripPlanPatch {
   const record = asRecord(body, "请求体");
@@ -68,6 +68,13 @@ export function parsePlanPatch(body: unknown): TripPlanPatch {
 
   if (Object.keys(patch).length === 0) {
     fail("没有可更新的字段（title / summary / budgetYuan / days）");
+  }
+  if (record["revision"] !== undefined) {
+    const value = record["revision"];
+    if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 1) {
+      fail("revision 必须是正整数");
+    }
+    patch.revision = value;
   }
   return patch;
 }
@@ -103,9 +110,20 @@ function parseDays(value: unknown): NonNullable<TripPlanPatch["days"]> {
 
       const name = requiredString(stop["name"], `${prefix}.name`, 60);
 
-      const rawLocation = requiredString(stop["location"] as string, `${prefix}.location`, 32);
-      const location = parseLngLat(rawLocation);
-      if (!location) fail(`${prefix}.location 必须是「经度,纬度」`);
+      const rawLocation = stop["location"];
+      let location;
+      if (typeof rawLocation === "string") {
+        location = parseLngLat(rawLocation);
+      } else {
+        const pair = asRecord(rawLocation, `${prefix}.location`);
+        const lng = pair["lng"];
+        const lat = pair["lat"];
+        if (typeof lng === "number" && typeof lat === "number") location = { lng, lat };
+      }
+      if (!location || !Number.isFinite(location.lng) || !Number.isFinite(location.lat) ||
+          Math.abs(location.lng) > 180 || Math.abs(location.lat) > 90) {
+        fail(`${prefix}.location 需要有效的 GCJ-02 经纬度`);
+      }
 
       let kind: TripStopKind | undefined;
       if (stop["kind"] !== undefined && stop["kind"] !== null && stop["kind"] !== "") {

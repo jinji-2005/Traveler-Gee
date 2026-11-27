@@ -5,7 +5,8 @@
 | 文档 | 内容 | 维护时机 |
 |---|---|---|
 | [architecture.md](architecture.md) | 分层结构、请求链路、关键决策、扩展点、已知限制 | 结构或数据流变化时 |
-| [amap-tools.md](amap-tools.md) | 8 个高德工具的入参、返回、错误码、限制 | 工具增删改时**必须**同步 |
+| [api.md](api.md) | Web 接口、工作区数据、错误语义与 SSE | HTTP 或 SSE 契约变化时 |
+| [amap-tools.md](amap-tools.md) | 旅行工具的入参、返回、错误码和限制 | 工具增删改时**必须**同步 |
 | [dev-log.md](dev-log.md) | 按日期记录每次开发的背景、变更、验证、待办 | 每次有产出的开发结束 |
 | [adr/](adr/) | 架构决策记录（Architecture Decision Record） | 做了难以回退的技术选择时 |
 

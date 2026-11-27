@@ -3,6 +3,8 @@ import { test } from "node:test";
 import { TripPlanStore } from "../src/trip/store.js";
 import type { TripPlanDraft } from "../src/trip/types.js";
 import { createTripPlanTool } from "../src/tools/trip-plan.js";
+import { PlanningRoutes } from "../src/planning/route.js";
+import { createInspectPlanTool } from "../src/skills/itinerary/inspect.js";
 
 const DRAFT: TripPlanDraft = {
   title: "外滩半日",
@@ -104,6 +106,7 @@ test("工具拒绝非法时间与坐标", async () => {
     tool.execute(
       "call-1",
       {
+        operation: "create",
         title: "坏方案",
         days: [{ label: "第一天", stops: [{ time: "25:00", name: "甲地", location: "121.4,31.2" }] }],
       },
@@ -118,6 +121,7 @@ test("工具拒绝非法时间与坐标", async () => {
     tool.execute(
       "call-2",
       {
+        operation: "create",
         title: "坏方案",
         days: [{ label: "第一天", stops: [{ time: "09:00", name: "甲地", location: "不是坐标" }] }],
       },
@@ -136,6 +140,7 @@ test("工具保存后写入存储", async () => {
   const result = await tool.execute(
     "call-3",
     {
+      operation: "create",
       title: "工具写入",
       days: [
         {
@@ -153,6 +158,69 @@ test("工具保存后写入存储", async () => {
   const details = result.details as { planId: string; stopCount: number };
   assert.equal(details.stopCount, 1);
   assert.equal(store.get(details.planId)?.title, "工具写入");
+  assert.ok(result.content.every((item) => item.type !== "text" || !item.text.includes(details.planId)));
+});
+
+test("按标题修订备选方案，后端保留固定活动标识并拒绝同名目标", async () => {
+  const store = new TripPlanStore();
+  const current = store.save(DRAFT);
+  const tool = createTripPlanTool(store);
+  const days = [{ label: "第一天", stops: [
+    { time: "13:00", name: "南京东路", location: "121.484133,31.237124", locked: true },
+    { time: "14:00", name: "外滩", location: "121.490405,31.239137" },
+  ] }];
+  const draft = { title: "备选行程", days };
+  const run = (params: Parameters<typeof tool.execute>[1]) =>
+    tool.execute("call", params, undefined, undefined, {} as never);
+  const created = await run({ ...draft, operation: "create" });
+  const id = created.details.planId;
+  assert.ok(id);
+  const original = store.get(id);
+  const revise = { title: draft.title, operation: "update" as const, target: { title: draft.title },
+    days: days.map((day) => ({ ...day, stops: day.stops.map((stop) =>
+      stop.locked ? stop : { ...stop, time: "15:00" }) })),
+  };
+  const updated = await run(revise);
+  assert.equal(updated.details.planId, id);
+  assert.deepEqual(store.get(id)?.days[0]?.stops.map((stop) => stop.id), original?.days[0]?.stops.map((stop) => stop.id));
+  assert.equal(store.get(id)?.days[0]?.stops[1]?.time, "15:00");
+  assert.equal(store.getSelectedId(), current.id);
+  await assert.rejects(run({ ...revise, target: { title: "未知方案" }, transportMode: "transit" }), /未找到/);
+  await assert.rejects(run({ ...revise, target: undefined }), /指定 target/);
+  assert.equal(store.list().length, 2);
+  await run({ ...draft, operation: "create" });
+  await assert.rejects(run(revise), /多份同名/);
+  assert.equal(store.list().length, 3);
+});
+
+test("取消路线核验时不写入方案，重试后可用标题检查且模型结果不含内部标识", async () => {
+  const store = new TripPlanStore();
+  const controller = new AbortController();
+  let cancel = true;
+  const planning = new PlanningRoutes({
+    planRoute: async (query) => {
+      if (cancel) controller.abort();
+      return { mode: query.mode, polyline: "121.4,31.2;121.41,31.2", distanceMeters: 1000, durationSeconds: 600 };
+    },
+  }, store);
+  const tool = createTripPlanTool(store, planning);
+  const params = { title: "待核验行程", operation: "create" as const, days: [{ label: "第一天", stops: [
+    { time: "09:00", name: "起点", location: "121.4,31.2" },
+    { time: "09:05", name: "终点", location: "121.41,31.2" },
+  ] }] };
+  await assert.rejects(tool.execute("cancel", params, controller.signal, undefined, {} as never), { name: "AbortError" });
+  assert.equal(store.list().length, 0);
+  cancel = false;
+  const saved = await tool.execute("retry", params, undefined, undefined, {} as never);
+  const inspect = createInspectPlanTool(store, planning);
+  const inspected = await inspect.execute("inspect", { target: { title: params.title } }, undefined, undefined, {} as never);
+  assert.equal(store.list().length, 1);
+  assert.equal(store.list()[0]?.routes?.schedule?.status, "conflict");
+  for (const result of [saved, inspected]) {
+    const modelText = result.content.map((item) => item.type === "text" ? item.text : "").join("");
+    assert.match(modelText, /insufficient_travel_time/);
+    assert.doesNotMatch(modelText, /"\w*Id":|"revision":/);
+  }
 });
 test("活动时间重叠和改动固定活动均不写入方案", () => {
   const store = new TripPlanStore();
@@ -167,4 +235,14 @@ test("活动时间重叠和改动固定活动均不写入方案", () => {
   const plan = store.save(draft);
   assert.throws(() => store.update(plan.id, { days: [] }), /固定活动/);
   assert.equal(store.get(plan.id)?.revision, 1);
+});
+
+test("需求补丁合并字段，拒绝不存在的日期及倒置区间", () => {
+  const store = new TripPlanStore();
+  store.updateWorkspace({ requirements: { destination: "上海", startDate: "2026-11-27" } }, 0);
+  assert.throws(() => store.updateWorkspace({ requirements: { endDate: "2026-11-31" } }, 1), /日期无效/);
+  assert.throws(() => store.updateWorkspace({ requirements: { endDate: "2026-11-01" } }, 1), /结束日期/);
+  const state = store.updateWorkspace({ requirements: { travelers: 3 } }, 1);
+  assert.equal(state.revision, 2);
+  assert.deepEqual(state.requirements, { destination: "上海", startDate: "2026-11-27", travelers: 3 });
 });

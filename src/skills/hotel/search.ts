@@ -35,7 +35,9 @@ export async function searchHotels(
   provider: PlaceProvider & RouteProvider,
   workspace: TravelWorkspace,
   query: Static<typeof hotelSearchSchema>,
+  signal?: AbortSignal,
 ) {
+  signal?.throwIfAborted();
   const active = workspace.plans.find((plan) => plan.id === workspace.activePlanId);
   const city = query.city?.trim() || workspace.requirements.destination?.trim();
   const citycode = query.citycode ?? active?.citycode;
@@ -62,6 +64,7 @@ export async function searchHotels(
   }
   const hotels: HotelCandidate[] = [];
   for (const poi of unique.slice(0, SHORTLIST)) {
+    signal?.throwIfAborted();
     const metro = await optional(`「${poi.name}」周边地铁查询失败`, provider.searchAround({
       location: poi.location, keywords: "地铁站", types: POI_CATEGORY_TYPES.subway, radiusMeters: 1200, limit: 15,
     }));
@@ -70,6 +73,7 @@ export async function searchHotels(
     })).sort((a, b) => a.distanceMeters - b.distanceMeters)[0];
     const commutes: HotelCandidate["commutes"] = [];
     for (const stop of sample) {
+      signal?.throwIfAborted();
       const mode = distanceMeters(poi.location, stop.location) <= 1500 ? "walking" : citycode ? "transit" : "driving";
       const route = await optional(`「${poi.name}」到「${stop.name}」路线查询失败`, provider.planRoute({
         origin: poi.location, destination: stop.location, mode, city: citycode, cityd: citycode,

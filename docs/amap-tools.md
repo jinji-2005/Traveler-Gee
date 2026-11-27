@@ -15,8 +15,8 @@
 | `amap_plan_route` | 路径规划 | `origin`, `destination`, `mode`, `city?`, `cityd?` | 算距离、耗时、换乘 |
 | `amap_weather` | 天气预报 | `city` | 排行程前看天气 |
 | `amap_static_map` | 生成地图 PNG | `center?`, `markers?`, `path?`, `zoom?`, `width?`, `height?` | 给方案配一张行程图 |
-| `trip_save_plan` | 保存结构化行程（本地工具，非高德接口） | `planId?`, `title`, `summary?`, `days[]` | 方案定稿后写入网页，用于时间轴、地图与方案对比 |
-| `trip_render_map` | 渲染一天的完整路线图（本地工具，底层调用高德） | `planId?`/`stops`, `day?`, `city?`, `mode?`, `width?` | 方案定稿后出一张主图，标注线路、站点与出入口 |
+| `trip_save_plan` | 保存结构化行程并核验交通 | `operation`, `target?`, `title`, `summary?`, `days[]` | 写入网页，返回排程核验结果 |
+| `trip_render_map` | 渲染一天的完整路线图（本地工具，底层调用高德） | `target?`/`stops`, `day?`, `city?`, `mode?`, `width?` | 方案定稿后出一张主图，标注线路、站点与出入口 |
 
 `category` 取值：`any` `hotel` `restaurant` `attraction` `subway` `shopping`
 （映射到高德分类码，见 `src/tools/poi-categories.ts`）
@@ -176,13 +176,14 @@
 - 不给 `center` 时按标注点自动取景；给了 `center` 则严格按 `zoom` 渲染。
 - 底图左下角带高德水印，不要裁剪。
 
-### 3.9 `trip_save_plan`（本地工具，不调用高德）
+### 3.9 `trip_save_plan`（本地工具，核验交通时调用高德）
 
 把模型定稿的行程写成结构化数据，存进当前会话的 `TripPlanStore`；网页据此渲染时间轴、地图和方案标签页。
 
 | 参数 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `planId` | string | 否 | 覆盖更新已有方案时必填；新建方案省略 |
+| `operation` | string | 是 | `create` 新建，`update` 修改 |
+| `target` | `"current"` 或 `{ title: string }` | 更新必填 | 当前选中或完整标题唯一匹配的方案 |
 | `title` | string | 是 | 方案标题，≤ 60 字 |
 | `summary` | string | 否 | 一句话概括，≤ 240 字 |
 | `days` | array | 是 | 1–7 天，每天 `{ label, date?, stops[] }` |
@@ -194,7 +195,6 @@
 
 ```json
 {
-  "planId": "0f2c…",
   "title": "外滩豫园经典一日游",
   "dayCount": 1,
   "stopCount": 4,
@@ -204,8 +204,8 @@
 
 约定：
 
-- 同一方案修改必须带 `planId`，否则会新建一个重复标签页。
-- 多套备选方案分别调用一次，都不传 `planId`。
+- 多套备选方案分别以 `create` 保存。修正其中一套时用 `update`，通过当前选中方案或唯一完整标题定位。目标缺失或同名时报错。
+- 核验阶段取消或抛错时，草稿未写入。核验完毕后保存方案，交通冲突或待查路段会附在排程摘要里。
 - `time` 必须是 `HH:mm`；`location` 必须是 GCJ-02 的「经度,纬度」，取自前面的高德工具结果。
 - 只存行程骨架，交通耗时写进 `note`，不要在停留点里塞大段路线说明。
 
@@ -215,8 +215,8 @@
 
 | 参数 | 类型 | 必填 | 默认 | 说明 |
 |---|---|---|---|---|
-| `planId` | string | 二选一 | — | 已保存方案的 id |
-| `stops` | array | 二选一 | — | `{ name, location, time? }[]`，2–12 个 |
+| `target` | `"current"` 或 `{ title: string }` | 否 | 当前选中方案 | 与 `stops` 二选一 |
+| `stops` | array | 否 | — | `{ name, location, time? }[]`，2–12 个 |
 | `day` | string | 否 | 第一天 | 方案中的标签或从 1 开始的序号 |
 | `city` | string | 公交段必填 | — | citycode，如上海 `021` |
 | `mode` | string | 否 | `auto` | `auto` / `walking` / `transit` |
@@ -235,7 +235,6 @@
 
 ```json
 {
-  "filePath": "data/route-1795711572675.png",
   "imageWidth": 1400,
   "imageHeight": 1000,
   "legs": [
@@ -295,16 +294,20 @@
 - [ ] `npm run typecheck && npm test && npm run check:amap`
 ### 行程时间与固定活动
 
-`trip_save_plan` 拒绝活动时间重叠或停留跨午夜的草稿。用户明确指定固定活动时可设置 `stops[].locked=true`；更新时以 `stops[].id` 保留原活动及其日期、时间、地点和时长。
+`trip_save_plan` 拒绝活动时间重叠或停留跨午夜的草稿。用户明确指定固定活动时可设置 `stops[].locked=true`。更新时保留固定活动的日期、时间、名称、坐标和时长，由后端匹配原活动。
 
 `trip_save_plan` 支持可选 `citycode` 和 `transportMode`。默认 1.5 公里内步行，长距离有 citycode 优先公交，否则驾车。返回结构化交通摘要，完整折线由工作区及路线 API 提供。
 
-`trip_render_map` 使用 `planId` 时沿用方案路段与交通方式，`city`、`mode` 用于直接传 `stops` 的临时制图。已保存方案的公交地图显示高德提供的站名及线路，临时制图仍可查询地铁出入口。
+`trip_render_map` 渲染已存方案时沿用方案路段与交通方式。传 `stops` 的临时制图可用 `city` 和 `mode`。地图文件路径保存在程序侧工具详情中。
 
 | 工具 | 参数 | 返回 |
 | --- | --- | --- |
-| `trip_inspect_plan` | 可选 `planId`，默认选中方案 | 交通排程检查与启发式顺序建议，供调整方案时参考 |
+| `trip_inspect_plan` | 可选 `target`，默认选中方案 | 行程详情、交通排程检查和顺序建议 |
 
 `hotel_search` 接收可选 `city`、`area`、`keyword`、`citycode` 或 `center:{lng,lat}`。缺省时尝试使用选中行程或需求。返回最多 3 家酒店及候选覆盖的区域，按可用路线耗时、附近地铁和评分比较。未取得的指标为 `null`，房价和空房状态始终未知。
 
 `hotel_select({hotelId})` 保存用户确认的酒店，替换当前方案中未锁定的住宿停留点，计算受影响的相邻路线及首末接驳。
+
+`trip_record_requirements` 接收用户已明确提供的 `TripRequirements` 字段，按字段增量更新工作区。模型收到更新后的需求，程序侧工具详情包含版本号。
+
+`trip_save_plan` 接收可选 `changeReason`。网页会话修改当前选中方案时，模型收到 `pendingApproval:true`，用户在行程栏确认后写入。方案 ID、版本和提案 ID 由后端与网页管理。

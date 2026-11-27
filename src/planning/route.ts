@@ -16,7 +16,10 @@ const RECENT_ROUTE_MS = 5 * 60_000;
 export class PlanningRoutes {
   private readonly recentRoutes = new Map<string, { route: RoutePlan; at: number }>();
   private readonly segmentInflight = new Map<string, Promise<RoutePlan | undefined>>();
-  private readonly legInflight = new Map<string, Promise<PlanLegsResponse>>();
+  private readonly legInflight = new Map<string, {
+    task: Promise<PlanLegsResponse>;
+    signals: Array<AbortSignal | undefined>;
+  }>();
 
   constructor(private readonly provider: RouteProvider, private readonly store: TripPlanStore) {}
 
@@ -24,20 +27,44 @@ export class PlanningRoutes {
    * 按相邻停靠点规划真实路线，供网页地图画线。
    * 结果按方案 revision 缓存；同一版本并发请求合并成一次计算。
    */
-  async routes(plan: TripPlan): Promise<PlanLegsResponse> {
+  async routes(plan: TripPlan, signal?: AbortSignal): Promise<PlanLegsResponse> {
+    signal?.throwIfAborted();
     const current = this.store.get(plan.id);
     if (current?.revision === plan.revision && current.routes) return current.routes;
     if (plan.routes) return plan.routes;
     const key = `${plan.id}:${plan.revision}`;
     const running = this.legInflight.get(key);
-    if (running) return running;
+    if (running) {
+      running.signals.push(signal);
+      const response = await running.task;
+      signal?.throwIfAborted();
+      return response;
+    }
 
-    const task = this.computeLegs(plan).finally(() => this.legInflight.delete(key));
-    this.legInflight.set(key, task);
-    return task;
+    const signals = [signal];
+    // 只有所有消费者都取消时才放弃共享计算，网页路线请求可能仍在等待。
+    const checkActive = () => {
+      if (signals.every((item) => item?.aborted)) signal?.throwIfAborted();
+    };
+    const task = this.computeLegs(plan, checkActive).then((response) => {
+      checkActive();
+      this.store.setRoutes(response);
+      return response;
+    }).finally(() => this.legInflight.delete(key));
+    this.legInflight.set(key, { task, signals });
+    const response = await task;
+    signal?.throwIfAborted();
+    return response;
   }
 
-  private async computeLegs(plan: TripPlan): Promise<PlanLegsResponse> {
+  /** 核验建议路线，允许复用路段，结果不附加到已保存方案。 */
+  async preview(plan: TripPlan, signal?: AbortSignal): Promise<PlanLegsResponse> {
+    const routes = await this.computeLegs(plan, () => signal?.throwIfAborted());
+    signal?.throwIfAborted();
+    return routes;
+  }
+
+  private async computeLegs(plan: TripPlan, checkActive: () => void): Promise<PlanLegsResponse> {
     let remaining = MAX_LEGS;
     let truncated = false;
     const days: PlanDayLegs[] = [];
@@ -54,6 +81,7 @@ export class PlanningRoutes {
         if (!from || !to) continue;
         remaining -= 1;
 
+        checkActive();
         legs.push(await this.queryLeg(plan, from, to));
       }
       days.push({ label: day.label, date: day.date, legs });
@@ -70,12 +98,14 @@ export class PlanningRoutes {
         if (first && first.kind !== "hotel") {
           if (remaining > 0) {
             remaining -= 1;
+            checkActive();
             links.departure = await this.queryLeg(plan, origin, first);
           } else truncated = true;
         }
         if (last && last.kind !== "hotel") {
           if (remaining > 0) {
             remaining -= 1;
+            checkActive();
             links.return = await this.queryLeg(plan, last, origin);
           } else truncated = true;
         }
@@ -84,7 +114,6 @@ export class PlanningRoutes {
     }
     const response: PlanLegsResponse = { planId: plan.id, revision: plan.revision, days, truncated };
     response.schedule = assessSchedule(plan, response);
-    this.store.setRoutes(response);
     return response;
   }
 
