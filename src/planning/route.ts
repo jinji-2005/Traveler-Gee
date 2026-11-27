@@ -1,16 +1,21 @@
+import { formatLngLat, type RoutePlan } from "../amap/types.js";
 import { assessSchedule } from "./validate.js";
 import type { RouteProvider } from "../providers/types.js";
 import type { PlanDayLegs, PlanLeg, PlanLegsResponse } from "../trip/routes.js";
 import type { TripPlanStore } from "../trip/store.js";
-import type { TripPlan } from "../trip/types.js";
+import type { TripPlan, TripStop } from "../trip/types.js";
 import { distanceMeters } from "../utils/geo.js";
 
 /** 相邻停靠点直线距离小于该值时优先步行，否则按驾车规划 */
 const WALK_LIMIT_METERS = 1_500;
 /** 单次最多计算的相邻路段数，防止多日行程一次打爆高德配额 */
 const MAX_LEGS = 24;
+const MAX_RECENT_ROUTES = 96;
+const RECENT_ROUTE_MS = 5 * 60_000;
 /** 复用方案版本的相邻路线数据，同版本并行计算合并。 */
 export class PlanningRoutes {
+  private readonly recentRoutes = new Map<string, { route: RoutePlan; at: number }>();
+  private readonly segmentInflight = new Map<string, Promise<RoutePlan | undefined>>();
   private readonly legInflight = new Map<string, Promise<PlanLegsResponse>>();
 
   constructor(private readonly provider: RouteProvider, private readonly store: TripPlanStore) {}
@@ -49,60 +54,107 @@ export class PlanningRoutes {
         if (!from || !to) continue;
         remaining -= 1;
 
-        const straight = distanceMeters(from.location, to.location);
-        const mode = plan.transportMode ??
-          (straight <= WALK_LIMIT_METERS ? "walking" : plan.citycode ? "transit" : "driving");
-        const base = {
-          fromStopId: from.id,
-          toStopId: to.id,
-          mode,
-          distanceMeters: Math.round(straight),
-          durationSeconds: 0,
-          status: "unknown" as const,
-          polyline: "",
-        } satisfies PlanLeg;
-
-        try {
-          const route = await this.provider.planRoute({
-            origin: from.location,
-            destination: to.location,
-            mode,
-            city: plan.citycode,
-            cityd: plan.citycode,
-          });
-          if (!route || !route.polyline) {
-            legs.push({ ...base, polyline: "", error: "高德未返回可行路线" });
-            continue;
-          }
-          const rides = route.legs?.filter((leg) => leg.mode !== "walk") ?? [];
-          const names = [...new Set(rides.flatMap((leg) => leg.lineName ? [leg.lineName] : []))];
-          legs.push({
-            ...base,
-            line: names.length ? names.join(" → ") : undefined,
-            boardStation: rides[0]?.fromStop,
-            alightStation: rides.at(-1)?.toStop,
-            status: "verified",
-            costYuan: route.costYuan,
-            distanceMeters: route.distanceMeters,
-            durationSeconds: route.durationSeconds,
-            polyline: route.polyline,
-          });
-        } catch (error) {
-          legs.push({
-            ...base,
-            polyline: "",
-            error: error instanceof Error ? error.message : "路线计算失败",
-          });
-        }
+        legs.push(await this.queryLeg(plan, from, to));
       }
       days.push({ label: day.label, date: day.date, legs });
       if (truncated) break;
     }
 
+    if (plan.hotel) {
+      const origin = { id: `hotel:${plan.hotel.id}`, location: plan.hotel.location };
+      for (const [index, entry] of days.entries()) {
+        const stops = plan.days[index]?.stops ?? [];
+        const first = stops[0];
+        const last = stops.at(-1);
+        const links: PlanDayLegs["hotelAccess"] = {};
+        if (first && first.kind !== "hotel") {
+          if (remaining > 0) {
+            remaining -= 1;
+            links.departure = await this.queryLeg(plan, origin, first);
+          } else truncated = true;
+        }
+        if (last && last.kind !== "hotel") {
+          if (remaining > 0) {
+            remaining -= 1;
+            links.return = await this.queryLeg(plan, last, origin);
+          } else truncated = true;
+        }
+        entry.hotelAccess = links;
+      }
+    }
     const response: PlanLegsResponse = { planId: plan.id, revision: plan.revision, days, truncated };
     response.schedule = assessSchedule(plan, response);
     this.store.setRoutes(response);
     return response;
   }
 
+  private async getSegment(query: Parameters<RouteProvider["planRoute"]>[0]): Promise<RoutePlan | undefined> {
+    const key = [query.mode, query.city, query.cityd, formatLngLat(query.origin), formatLngLat(query.destination)].join("|");
+    const cached = this.recentRoutes.get(key);
+    if (cached && Date.now() - cached.at < RECENT_ROUTE_MS) return cached.route;
+    if (cached) this.recentRoutes.delete(key);
+    const pending = this.segmentInflight.get(key);
+    if (pending) return pending;
+    const task = this.provider.planRoute(query).then((route) => {
+      if (route?.polyline) {
+        this.recentRoutes.set(key, { route, at: Date.now() });
+        const oldest = this.recentRoutes.keys().next().value;
+        if (this.recentRoutes.size > MAX_RECENT_ROUTES && oldest) this.recentRoutes.delete(oldest);
+      }
+      return route;
+    }).finally(() => this.segmentInflight.delete(key));
+    this.segmentInflight.set(key, task);
+    return task;
+  }
+
+  private async queryLeg(
+    plan: TripPlan,
+    from: Pick<TripStop, "id" | "location">,
+    to: Pick<TripStop, "id" | "location">,
+  ): Promise<PlanLeg> {
+    const straight = distanceMeters(from.location, to.location);
+    const mode = plan.transportMode ??
+      (straight <= WALK_LIMIT_METERS ? "walking" : plan.citycode ? "transit" : "driving");
+    const base = {
+      fromStopId: from.id,
+      toStopId: to.id,
+      mode,
+      distanceMeters: Math.round(straight),
+      durationSeconds: 0,
+      status: "unknown" as const,
+      polyline: "",
+    } satisfies PlanLeg;
+
+    try {
+      const route = await this.getSegment({
+        origin: from.location,
+        destination: to.location,
+        mode,
+        city: plan.citycode,
+        cityd: plan.citycode,
+      });
+      if (!route || !route.polyline) {
+        return { ...base, error: "高德未返回可行路线" };
+      }
+      const rides = route.legs?.filter((leg) => leg.mode !== "walk") ?? [];
+      const names = [...new Set(rides.flatMap((leg) => leg.lineName ? [leg.lineName] : []))];
+      return {
+        ...base,
+        line: names.length ? names.join(" → ") : undefined,
+        boardStation: rides[0]?.fromStop,
+        alightStation: rides.at(-1)?.toStop,
+        status: "verified",
+        costYuan: route.costYuan,
+        distanceMeters: route.distanceMeters,
+        durationSeconds: route.durationSeconds,
+        polyline: route.polyline,
+      };
+    } catch (error) {
+      return {
+        ...base,
+        polyline: "",
+        error: error instanceof Error ? error.message : "路线计算失败",
+      };
+    }
+  }
 }

@@ -1,7 +1,7 @@
 import type { PlanLegsResponse } from "./routes.js";
 import { assertDayTimes, assertLockedStops } from "../planning/validate.js";
 import { randomUUID } from "node:crypto";
-import type { TripDay, TripPlan, TripPlanDraft, TripPlanPatch, TravelWorkspace, TripRequirements, SavedPlace } from "./types.js";
+import type { TripDay, TripPlan, TripPlanDraft, TripPlanPatch, TravelWorkspace, TripRequirements, SavedPlace, HotelCandidate } from "./types.js";
 
 /** 每个会话最多保留的方案数，超出后淘汰最早创建的 */
 const MAX_PLANS_PER_SESSION = 8;
@@ -13,6 +13,9 @@ export type TripStoreEvent =
   | { type: "plan_saved"; plan: TripPlan; source: PlanSource }
   | { type: "plan_selected"; planId: string }
   | { type: "workspace_updated"; revision: number; changed: Array<keyof TravelWorkspace> };
+
+/** 工作区中没有该住宿候选。 */
+export class HotelNotFoundError extends Error {}
 
 /** 客户端提交的旅行状态版本已过期。 */
 export class WorkspaceConflictError extends Error {
@@ -35,6 +38,46 @@ export class TripPlanStore {
   private revision = 0;
   private requirements: TripRequirements = {};
   private savedPlaces: SavedPlace[] = [];
+  private hotelCandidates: HotelCandidate[] = [];
+  private selectedHotel: HotelCandidate | null = null;
+
+  /** 酒店选择应用于当前方案，固定酒店停留点保留原样。 */
+  selectHotel(hotelId: string, expectedRevision: number): TripPlan | undefined {
+    if (expectedRevision !== this.revision) throw new WorkspaceConflictError();
+    const hotel = this.hotelCandidates.find((candidate) => candidate.id === hotelId);
+    if (!hotel) throw new HotelNotFoundError("酒店候选不存在，请先搜索");
+    const active = this.selectedId ? this.plans.get(this.selectedId) : undefined;
+    if (this.selectedHotel?.id === hotelId && (!active || active.hotel?.id === hotelId)) return active;
+    this.selectedHotel = hotel;
+    if (!active) {
+      this.touch(["selectedHotel"]);
+      return undefined;
+    }
+    const plan: TripPlan = {
+      ...active,
+      hotel,
+      days: active.days.map((day) => ({
+        ...day,
+        stops: day.stops.map((stop) => stop.kind === "hotel" && !stop.locked
+          ? { ...stop, name: hotel.name, location: hotel.location, note: undefined }
+          : stop),
+      })),
+      routes: undefined,
+      revision: active.revision + 1,
+      updatedAt: new Date().toISOString(),
+    };
+    this.plans.set(plan.id, plan);
+    this.touch(["selectedHotel", "plans"]);
+    this.emit({ type: "plan_saved", plan, source: "user" });
+    return plan;
+  }
+
+  /** 写入与当前行程版本匹配的酒店候选。 */
+  setHotelCandidates(hotels: HotelCandidate[], expectedRevision: number): void {
+    if (expectedRevision !== this.revision) throw new WorkspaceConflictError();
+    this.hotelCandidates = structuredClone(hotels);
+    this.touch(["hotelCandidates"]);
+  }
 
   /** 返回快照的当前版本。 */
   getRevision(): number {
@@ -49,6 +92,8 @@ export class TripPlanStore {
       plans: this.list(),
       activePlanId: this.selectedId,
       savedPlaces: this.savedPlaces,
+      hotelCandidates: this.hotelCandidates,
+      selectedHotel: this.selectedHotel,
     });
   }
 
@@ -112,6 +157,7 @@ export class TripPlanStore {
       id,
       citycode: draft.citycode ?? existing?.citycode,
       transportMode: draft.transportMode ?? existing?.transportMode,
+      hotel: existing?.hotel ?? (!this.selectedId ? this.selectedHotel ?? undefined : undefined),
       title: draft.title,
       summary: draft.summary,
       budgetYuan: draft.budgetYuan,
@@ -181,7 +227,9 @@ export class TripPlanStore {
     this.selectedId = null;
     this.requirements = {};
     this.savedPlaces = [];
-    this.touch(["plans", "activePlanId", "requirements", "savedPlaces"]);
+    this.hotelCandidates = [];
+    this.selectedHotel = null;
+    this.touch(["plans", "activePlanId", "requirements", "savedPlaces", "hotelCandidates", "selectedHotel"]);
   }
 
   private evictOverflow(): void {

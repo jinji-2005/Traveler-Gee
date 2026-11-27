@@ -21,6 +21,10 @@ export interface PlanDayLegs {
   label: string;
   date?: string;
   legs: PlanLeg[];
+  hotelAccess?: {
+    departure?: PlanLeg;
+    return?: PlanLeg;
+  };
 }
 
 /** 前端画地图用的整份路线数据 */
