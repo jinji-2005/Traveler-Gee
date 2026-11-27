@@ -13,10 +13,15 @@ const els = {
   conn: document.getElementById("conn"),
   connText: document.getElementById("conn-text"),
   newSession: document.getElementById("new-session"),
+  newSessionInline: document.getElementById("new-session-inline"),
+  sessionList: document.getElementById("session-list"),
+  sessionMenu: document.getElementById("session-menu"),
+  usage: document.getElementById("usage"),
   mapStage: document.getElementById("map-stage"),
   mapNote: document.getElementById("map-note"),
   mapLegend: document.getElementById("map-legend"),
   daySwitch: document.getElementById("day-switch"),
+  headWeather: document.getElementById("head-weather"),
   tabs: document.getElementById("tabs"),
   planBody: document.getElementById("plan-body"),
   planCount: document.getElementById("plan-count"),
@@ -34,6 +39,8 @@ const state = {
   busy: false,
   eventSource: null,
   current: null,
+  /** 本轮（一次用户提问到 done）产生的助手消息，用于回答完成后统一收起过程 */
+  turn: null,
   toolChips: new Map(),
   mapMode: "svg",
   amap: null,
@@ -61,6 +68,10 @@ const state = {
   pinPoints: [],
   selectedLegKey: null,
   labelFrame: null,
+  photoCache: new Map(),
+  photoStopId: null,
+  weatherCache: new Map(),
+  weatherLoading: new Set(),
 };
 
 const welcomeHTML = els.log.innerHTML;
@@ -101,6 +112,7 @@ async function tryResume(sessionId) {
     state.activePlanId = data.selectedPlanId ?? null;
     storeSession(sessionId);
     renderHistory(data.history);
+    renderUsage(data.usage);
     connectEvents();
     renderPlans();
     renderMap();
@@ -118,9 +130,102 @@ async function createSession() {
   state.plans = data.plans ?? [];
   state.activePlanId = data.selectedPlanId ?? null;
   storeSession(data.sessionId);
+  renderUsage(data.usage);
   connectEvents();
   renderPlans();
   renderMap();
+}
+
+/* ---------------- 会话列表 ---------------- */
+
+function closeSessionMenu() {
+  if (els.sessionMenu.hidden) return;
+  els.sessionMenu.hidden = true;
+  els.sessionList.setAttribute("aria-expanded", "false");
+}
+
+/** 顶栏「会话」按钮：展开时现拉服务端还在内存里的会话 */
+async function toggleSessionMenu() {
+  if (!els.sessionMenu.hidden) {
+    closeSessionMenu();
+    return;
+  }
+  els.sessionMenu.hidden = false;
+  els.sessionList.setAttribute("aria-expanded", "true");
+  els.sessionMenu.innerHTML = "";
+  els.sessionMenu.append(el("p", "session-empty", "正在读取…"));
+  try {
+    const response = await fetch("/api/sessions");
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const data = await response.json();
+    renderSessionMenu(Array.isArray(data.sessions) ? data.sessions : []);
+  } catch {
+    els.sessionMenu.innerHTML = "";
+    els.sessionMenu.append(el("p", "session-empty", "读不到会话列表，稍后再试"));
+  }
+}
+
+function renderSessionMenu(items) {
+  els.sessionMenu.innerHTML = "";
+  els.sessionMenu.append(el("p", "session-menu-head", "最近会话"));
+  if (items.length === 0) {
+    els.sessionMenu.append(el("p", "session-empty", "还没有可以回看的会话"));
+    return;
+  }
+  for (const item of items) {
+    const current = item.id === state.sessionId;
+    const button = el("button", `session-item${current ? " is-current" : ""}`);
+    button.type = "button";
+    const line = el("span", "session-item-line");
+    line.append(el("span", "session-item-title", item.title || "新会话"));
+    if (current) line.append(el("span", "session-item-tag", "当前"));
+    const bits = [
+      item.turns ? `${item.turns} 轮对话` : "还没聊过",
+      item.plans ? `${item.plans} 套方案` : "",
+      formatSessionTime(item.lastActive),
+    ].filter(Boolean);
+    button.append(line, el("span", "session-item-meta", bits.join(" · ")));
+    button.addEventListener("click", () => {
+      void switchSession(item.id);
+    });
+    els.sessionMenu.append(button);
+  }
+}
+
+function formatSessionTime(iso) {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  const pad = (value) => String(value).padStart(2, "0");
+  const time = `${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  const today = new Date();
+  if (date.toDateString() === today.toDateString()) return `今天 ${time}`;
+  const yesterday = new Date(today);
+  yesterday.setDate(today.getDate() - 1);
+  if (date.toDateString() === yesterday.toDateString()) return `昨天 ${time}`;
+  return `${date.getMonth() + 1}/${date.getDate()} ${time}`;
+}
+
+/** 切回旧会话：先清干净当前界面，再接回目标会话；目标已过期就退回新建 */
+async function switchSession(sessionId) {
+  if (!sessionId) return;
+  if (sessionId === state.sessionId) {
+    closeSessionMenu();
+    return;
+  }
+  if (state.busy && !window.confirm("当前回复还在生成，切换后这一轮会中断，确定切换吗？")) return;
+  closeSessionMenu();
+  resetUi();
+  const ok = await tryResume(sessionId);
+  if (ok) {
+    showToast("已切回这个会话");
+    return;
+  }
+  showToast("这个会话已经过期，已新建一个");
+  try {
+    await createSession();
+  } catch (error) {
+    appendNotice(error.message);
+  }
 }
 
 function connectEvents() {
@@ -150,6 +255,7 @@ function handleEvent(event) {
       state.plans = event.plans ?? [];
       state.activePlanId = event.selectedPlanId ?? null;
       setBusy(event.busy);
+      renderUsage(event.usage);
       renderPlans();
       renderMap();
       setConn("online");
@@ -192,12 +298,15 @@ function handleEvent(event) {
       renderPlans();
       renderMap();
       break;
+    case "usage":
+      renderUsage(event.usage);
+      break;
     case "done":
-      finishAssistant();
+      settleTurn();
       break;
     case "error":
       appendNotice(event.message || "服务端返回错误");
-      finishAssistant();
+      settleTurn();
       break;
     default:
       break;
@@ -217,6 +326,7 @@ function beginAssistant() {
   wrap.append(tools, card);
   els.log.append(wrap);
   state.current = { wrap, tools, body, text: "", thinking: null };
+  if (state.turn) state.turn.wraps.push(wrap);
   scrollToBottom();
 }
 
@@ -248,9 +358,75 @@ function finishAssistant() {
     current.body.innerHTML = renderMarkdown(current.text);
   } else {
     current.body.remove();
-    const hasNotice = current.wrap.querySelector(".notice");
-    if (!current.tools.childElementCount && !hasNotice) current.wrap.remove();
   }
+  // 本轮还没结束（可能还要接着调工具），过程先留在屏幕上，等 done 统一收起
+  scrollToBottom();
+}
+
+function wrapText(wrap) {
+  return wrap.querySelector(".md")?.textContent.trim() ?? "";
+}
+
+/** 一轮回答结束：把本轮的思考、工具调用和中间旁白收成一行，只留最终回答 */
+function settleTurn() {
+  const turn = state.turn;
+  state.turn = null;
+  finishAssistant();
+  if (!turn) return;
+
+  const wraps = turn.wraps.filter((wrap) => wrap.isConnected);
+  if (wraps.length === 0) return;
+
+  // 最后一条有正文（或错误提示）的消息就是回答，其余都算过程
+  const answer = [...wraps]
+    .reverse()
+    .find((wrap) => wrapText(wrap) !== "" || wrap.querySelector(".notice"));
+  const steps = wraps.reduce(
+    (sum, wrap) => sum + wrap.querySelectorAll(".tool-chip").length,
+    0,
+  );
+  const hasThinking = wraps.some((wrap) => wrap.querySelector(".thinking"));
+  if (steps === 0 && !hasThinking) return;
+
+  const trace = el("div", "trace");
+  const toggle = el("button", "trace-toggle");
+  toggle.type = "button";
+  toggle.setAttribute("aria-expanded", "false");
+  toggle.append(el("span", "trace-dot"));
+
+  const parts = ["思考过程"];
+  if (steps > 0) parts.push(`${steps} 个步骤`);
+  const seconds = (performance.now() - turn.startedAt) / 1000;
+  if (seconds >= 1) parts.push(seconds >= 10 ? `${Math.round(seconds)}s` : `${seconds.toFixed(1)}s`);
+  toggle.append(el("span", "trace-summary", parts.join(" · ")), el("span", "trace-chevron", "›"));
+
+  const body = el("div", "trace-body");
+  body.hidden = true;
+
+  // 摘要行放在回答前面；没有回答的话就放在第一条过程消息的位置
+  if (answer) answer.prepend(trace);
+  else wraps[0].parentNode?.insertBefore(trace, wraps[0]);
+
+  for (const wrap of wraps) {
+    if (wrap === answer) {
+      wrap.querySelectorAll(".thinking, .msg-tools").forEach((node) => body.append(node));
+      continue;
+    }
+    // 中间过程整条收走：旁白卡片也一起折进去，展开还能看到
+    while (wrap.firstChild) body.append(wrap.firstChild);
+    wrap.remove();
+  }
+
+  toggle.addEventListener("click", () => {
+    const open = toggle.getAttribute("aria-expanded") === "true";
+    toggle.setAttribute("aria-expanded", String(!open));
+    trace.classList.toggle("is-open", !open);
+    body.hidden = open;
+    scrollToBottom();
+  });
+
+  trace.append(toggle, body);
+  state.toolChips.clear();
   scrollToBottom();
 }
 
@@ -341,6 +517,28 @@ function updateConn() {
   els.conn.className = `conn${mode === "online" ? " is-online" : ""}${mode === "busy" ? " is-busy" : ""}`;
 }
 
+/** 顶部栏的本次会话 token 用量；服务端只在整轮结束后给一次最新值 */
+function renderUsage(usage) {
+  const total = Math.max(0, Math.round(usage?.total ?? 0));
+  const input = usage?.input ?? 0;
+  const output = usage?.output ?? 0;
+  const cached = Math.max(0, total - input - output);
+  els.usage.textContent = `${formatTokens(total)} tokens`;
+  els.usage.title = total
+    ? `本次会话累计 ${total.toLocaleString()} tokens：输入 ${input.toLocaleString()} · 输出 ${output.toLocaleString()}${
+        cached ? ` · 缓存读写 ${cached.toLocaleString()}` : ""
+      }`
+    : "本次会话还没有消耗 token";
+}
+
+/** 1.2k / 15k / 1.4M，避免顶部栏数字太长 */
+function formatTokens(value) {
+  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
+  if (value >= 10_000) return `${Math.round(value / 1000)}k`;
+  if (value >= 1000) return `${(value / 1000).toFixed(1).replace(/\.0$/, "")}k`;
+  return String(value);
+}
+
 function scrollToBottom() {
   requestAnimationFrame(() => {
     els.log.scrollTop = els.log.scrollHeight;
@@ -370,18 +568,29 @@ function bindEvents() {
     send(button.dataset.prompt);
   });
 
-  els.newSession.addEventListener("click", async () => {
+  const startNewSession = async () => {
     if (state.busy && !window.confirm("当前回复还在生成，确定要新建会话吗？")) return;
-    const previous = state.sessionId;
+    // 旧会话留在服务端，可以从「会话」列表切回去；最多保留 8 个，超出才回收最旧的
     resetUi();
-    if (previous) {
-      fetch(`/api/sessions/${previous}`, { method: "DELETE" }).catch(() => {});
-    }
     try {
       await createSession();
     } catch (error) {
       appendNotice(error.message);
     }
+  };
+
+  els.newSession.addEventListener("click", startNewSession);
+  els.newSessionInline?.addEventListener("click", startNewSession);
+
+  els.sessionList.addEventListener("click", (event) => {
+    event.stopPropagation();
+    void toggleSessionMenu();
+  });
+  document.addEventListener("click", (event) => {
+    if (!event.target.closest(".session-nav")) closeSessionMenu();
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") closeSessionMenu();
   });
 
   els.tabs.addEventListener("click", (event) => {
@@ -432,6 +641,7 @@ async function send(rawText) {
   if (!state.sessionId) return;
 
   appendUser(text);
+  state.turn = { wraps: [], startedAt: performance.now() };
   els.input.value = "";
   autoGrow();
   setBusy(true);
@@ -557,6 +767,7 @@ function renderPlans() {
     const tab = el("button", "tab", item.title);
     tab.type = "button";
     tab.dataset.planId = item.id;
+    tab.title = item.title;
     tab.setAttribute("role", "tab");
     const active = item.id === state.activePlanId;
     tab.setAttribute("aria-selected", String(active));
@@ -620,7 +831,7 @@ function renderDaySwitch(plan) {
     tab.setAttribute("role", "tab");
     tab.setAttribute("aria-selected", String(dayIndex === index));
     tab.classList.toggle("is-active", dayIndex === index);
-    if (day.date) tab.append(el("span", "day-tab-date", day.date));
+    if (day.date) tab.append(el("span", "day-tab-date", shortDayDate(day.date)));
     tab.addEventListener("click", () => {
       if (state.activeDayIndex === dayIndex) return;
       state.activeDayIndex = dayIndex;
@@ -822,7 +1033,9 @@ function renderDay(plan, view, day, dayIndex, editing, conflictsByStop) {
 
   const list = el("ul", `stops${editing ? " stops-editable" : ""}`);
   day.stops.forEach((stop, stopIndex) => {
-    if (!editing && stopIndex > 0) {
+    if (stopIndex > 0 && editing) {
+      list.append(renderLegEditor(stop));
+    } else if (stopIndex > 0) {
       const leg = findLegTo(stop.id);
       if (leg) list.append(renderLegRow(leg));
     }
@@ -914,6 +1127,42 @@ function zoomToLeg(legKey) {
   state.amapMap.setFitView(entry.lines, false, [70, 70, 70, cardSpace], 17);
 }
 
+/** 编辑态下两站之间的交通方式：独立成一段，视觉上属于「上一站 → 下一站」 */
+function renderLegEditor(stop) {
+  const row = el("li", "leg-edit");
+
+  const select = document.createElement("select");
+  select.className = "edit-mode";
+  select.setAttribute("aria-label", "从上一站到这一站的交通方式");
+  for (const [value, text] of TRANSPORT_OPTIONS) {
+    const option = document.createElement("option");
+    option.value = value;
+    const style = SEGMENT_STYLES[MODE_TO_SEGMENT[value]];
+    option.textContent = `${style?.icon ?? "✨"} ${text}`;
+    select.append(option);
+  }
+  select.value = stop.arriveBy ?? "";
+
+  // 选中的交通方式同时决定路段颜色，和只读态、地图上的配色保持一致
+  const syncColor = () => {
+    const style = SEGMENT_STYLES[MODE_TO_SEGMENT[select.value]];
+    row.classList.toggle("is-auto", !style);
+    if (style) row.style.setProperty("--seg-color", style.color);
+    else row.style.removeProperty("--seg-color");
+  };
+  syncColor();
+
+  select.addEventListener("change", () => {
+    stop.arriveBy = select.value || undefined;
+    syncColor();
+  });
+
+  const pick = el("span", "mode-pick");
+  pick.append(select, el("span", "mode-caret", "▾"));
+  row.append(pick);
+  return row;
+}
+
 function renderStopEditor(view, day, stop, index, dayIndex, conflict) {
   const item = el("li", "stop-row");
   item.dataset.stopId = stop.id;
@@ -928,7 +1177,8 @@ function renderStopEditor(view, day, stop, index, dayIndex, conflict) {
   time.type = "time";
   time.className = "edit-time";
   time.value = stop.time;
-  time.setAttribute("aria-label", "到达时间");
+  time.title = "大致到达时间";
+  time.setAttribute("aria-label", "大致到达时间");
   time.addEventListener("change", () => {
     if (time.value) {
       stop.time = time.value;
@@ -942,59 +1192,15 @@ function renderStopEditor(view, day, stop, index, dayIndex, conflict) {
   name.className = "edit-name";
   name.maxLength = 60;
   name.value = stop.name;
+  name.placeholder = "地点名称";
   name.setAttribute("aria-label", "地点名称");
   name.addEventListener("input", () => {
     stop.name = name.value;
   });
 
-  const stay = document.createElement("input");
-  stay.type = "number";
-  stay.className = "edit-stay";
-  stay.min = "1";
-  stay.max = "600";
-  stay.placeholder = "停留";
-  stay.setAttribute("aria-label", "停留分钟数");
-  if (stop.stayMinutes) stay.value = String(stop.stayMinutes);
-  stay.addEventListener("input", () => {
-    const value = Number(stay.value);
-    stop.stayMinutes =
-      stay.value === "" || !Number.isFinite(value)
-        ? undefined
-        : Math.min(600, Math.max(1, Math.round(value)));
-  });
-  stay.addEventListener("change", () => {
-    // 停留时长影响离开时间，失焦后重算冲突提示（草稿态）
-    renderPlans();
-  });
-
-  const stayWrap = el("span", "stay-field");
-  stayWrap.append(stay, el("span", "stay-unit", "分"));
-
-  const actions = el("div", "stop-actions");
-  actions.append(
-    miniBtn("↑", "上移", index === 0, () => moveStop(view, day, index, -1)),
-    miniBtn("↓", "下移", index === day.stops.length - 1, () => moveStop(view, day, index, 1)),
-    miniBtn("✕", "删除", false, () => removeStop(day, index)),
-  );
-  main.append(time, name, stayWrap, actions);
+  main.append(time, name);
 
   const sub = el("div", "stop-row-sub");
-  if (index > 0) {
-    const mode = document.createElement("select");
-    mode.className = "edit-mode";
-    mode.setAttribute("aria-label", "从上一站的交通方式");
-    for (const [value, text] of TRANSPORT_OPTIONS) {
-      const option = document.createElement("option");
-      option.value = value;
-      option.textContent = text;
-      mode.append(option);
-    }
-    mode.value = stop.arriveBy ?? "";
-    mode.addEventListener("change", () => {
-      stop.arriveBy = mode.value || undefined;
-    });
-    sub.append(mode);
-  }
   const note = document.createElement("input");
   note.type = "text";
   note.className = "edit-note";
@@ -1004,7 +1210,14 @@ function renderStopEditor(view, day, stop, index, dayIndex, conflict) {
   note.addEventListener("input", () => {
     stop.note = note.value.trim() || undefined;
   });
-  sub.append(note, renderIncludeCheck(stop));
+
+  const actions = el("div", "stop-actions");
+  actions.append(
+    miniBtn("↑", "上移", index === 0, () => moveStop(view, day, index, -1)),
+    miniBtn("↓", "下移", index === day.stops.length - 1, () => moveStop(view, day, index, 1)),
+    miniBtn("✕", "删除", false, () => removeStop(day, index)),
+  );
+  sub.append(note, renderIncludeCheck(stop), actions);
 
   item.append(main, sub);
   if (conflict) {
@@ -1348,6 +1561,81 @@ function selectStop(stopId) {
       300,
     );
   }
+  if (stop) {
+    void showStopPhoto(stop);
+  } else {
+    closeStopPhoto();
+  }
+}
+
+/** 点选地点后在地图角落展示高德返回的地点图片 */
+async function showStopPhoto(stop) {
+  state.photoStopId = stop.id;
+  const cached = state.photoCache.get(stop.id);
+  renderPhotoCard(stop, cached === undefined ? undefined : cached);
+  if (cached !== undefined) return;
+
+  try {
+    const params = new URLSearchParams({ name: stop.name });
+    params.set("location", `${stop.location.lng},${stop.location.lat}`);
+    if (state.lastCity) params.set("city", state.lastCity);
+    const data = await fetchJson(
+      `/api/sessions/${state.sessionId}/stops/photo?${params.toString()}`,
+    );
+    state.photoCache.set(stop.id, data.item ?? null);
+    if (state.photoStopId === stop.id) renderPhotoCard(stop, data.item ?? null);
+  } catch {
+    state.photoCache.set(stop.id, null);
+    if (state.photoStopId === stop.id) renderPhotoCard(stop, null);
+  }
+}
+
+function closeStopPhoto() {
+  state.photoStopId = null;
+  document.getElementById("stop-photo")?.remove();
+}
+
+function renderPhotoCard(stop, item) {
+  const host = document.querySelector(".map-card");
+  if (!host) return;
+  document.getElementById("stop-photo")?.remove();
+
+  const card = el("div", "stop-photo");
+  card.id = "stop-photo";
+
+  const head = el("div", "stop-photo-head");
+  head.append(el("strong", null, stop.name));
+  const close = el("button", "stop-photo-close", "✕");
+  close.type = "button";
+  close.setAttribute("aria-label", "关闭地点图片");
+  close.addEventListener("click", closeStopPhoto);
+  head.append(close);
+  card.append(head);
+
+  if (item === undefined) {
+    card.append(el("div", "stop-photo-loading", "正在查找地点图片…"));
+  } else if (item?.photoUrl) {
+    const img = document.createElement("img");
+    img.src = item.photoUrl;
+    img.alt = item.name;
+    img.loading = "lazy";
+    img.referrerPolicy = "no-referrer";
+    img.addEventListener("error", () => {
+      img.remove();
+      card.append(el("div", "stop-photo-empty", "图片加载失败"));
+    });
+    card.append(img);
+
+    const body = el("div", "stop-photo-body");
+    if (item.address) body.append(el("p", null, item.address));
+    body.append(el("p", "stop-photo-credit", "图片来自高德地图"));
+    card.append(body);
+  } else {
+    card.append(el("div", "stop-photo-empty", "高德暂无该地点图片"));
+    if (item?.address) card.append(el("div", "stop-photo-body", item.address));
+  }
+
+  host.append(card);
 }
 
 function focusStop(stopId) {
@@ -1413,6 +1701,7 @@ function renderMap() {
   if (!plan || plan.days.every((day) => day.stops.length === 0)) {
     showMapPlaceholder();
     renderLegend(null);
+    renderWeather(null);
     return;
   }
   if (state.mapMode === "amap") {
@@ -1420,6 +1709,7 @@ function renderMap() {
   } else {
     renderSvgMap(plan);
   }
+  renderWeather(plan);
 }
 
 function showMapPlaceholder() {
@@ -1436,10 +1726,136 @@ function showMapPlaceholder() {
   state.fittedKey = null;
 }
 
+/* ---------------- 天气 ---------------- */
+
+const WEATHER_ICON_RULES = [
+  [/雷/, "⛈️"],
+  [/雪|冰|冻|霰/, "❄️"],
+  [/雨/, "🌧️"],
+  [/雾|霾|沙|尘/, "🌫️"],
+  [/阴/, "☁️"],
+  [/云/, "⛅"],
+  [/晴/, "☀️"],
+];
+
+function weatherIcon(text) {
+  const value = String(text ?? "");
+  for (const [pattern, icon] of WEATHER_ICON_RULES) {
+    if (pattern.test(value)) return icon;
+  }
+  return "🌤️";
+}
+
+/** 天数页签和天气只用「月-日」，带年份太占地方 */
+function shortDayDate(value) {
+  const text = String(value ?? "");
+  return /^\d{4}-\d{2}-\d{2}$/.test(text) ? text.slice(5) : text;
+}
+
+/** 标题栏里、天数页签右侧的一行天气；切换天数或方案改了就重新查 */
+function renderWeather(plan) {
+  const host = els.headWeather;
+  if (!host) return;
+  const dayIndex = plan ? clampDayIndex(plan) : 0;
+  const date = plan?.days[dayIndex]?.date ?? "";
+  if (!state.sessionId || !plan || plan.days.length === 0) {
+    host.hidden = true;
+    host.textContent = "";
+    return;
+  }
+
+  // 一天的行程常常不带日期，这时按「今天」查，模块照样显示
+  const key = `${plan.id}:${plan.revision}:${date || "today"}`;
+  const cached = state.weatherCache.get(key);
+  if (cached) {
+    paintWeather(host, cached, !date);
+    return;
+  }
+
+  host.hidden = false;
+  host.className = "head-weather is-loading";
+  host.textContent = "天气加载中…";
+  if (state.weatherLoading.has(key)) return;
+  state.weatherLoading.add(key);
+
+  const query = date ? `?date=${encodeURIComponent(date)}` : "";
+  requestWeather(`/api/sessions/${state.sessionId}/plans/${plan.id}/weather${query}`)
+    .then((data) => {
+      state.weatherCache.set(key, data);
+      if (isWeatherTarget(plan, date)) paintWeather(host, data, !date);
+    })
+    .catch((error) => {
+      if (!isWeatherTarget(plan, date)) return;
+      paintWeather(host, null, !date);
+      // 接口失败时把服务端原因留在 tooltip 里，排查不用翻终端
+      const message = error instanceof Error ? error.message : "天气暂不可用";
+      host.title = message;
+      host.setAttribute("aria-label", `天气：${message}`);
+    })
+    .finally(() => state.weatherLoading.delete(key));
+}
+
+/** 天气接口失败时要拿到服务端给的错误文本，fetchJson 会把原因丢掉 */
+async function requestWeather(url) {
+  const response = await fetch(url);
+  const data = await response.json().catch(() => null);
+  if (!response.ok) throw new Error(data?.error || `天气请求失败（${response.status}）`);
+  return data;
+}
+
+/** 慢请求回来时用户可能已经切到别的天或别的方案，别把旧天气盖上去 */
+function isWeatherTarget(plan, date) {
+  const current = getActivePlan();
+  if (!current || current.id !== plan.id || current.revision !== plan.revision) return false;
+  const index = clampDayIndex(current);
+  return (current.days[index]?.date ?? "") === date;
+}
+
+function paintWeather(host, data, todayFallback = false) {
+  host.hidden = false;
+  host.innerHTML = "";
+
+  if (!data || (!data.day && !data.live)) {
+    host.className = "head-weather is-empty";
+    host.textContent = data ? `${shortDayDate(data.date)} 暂无预报` : "天气暂不可用";
+    return;
+  }
+
+  const day = data.day;
+  const live = data.live;
+  const text = day?.dayWeather || day?.nightWeather || live?.weather || "天气未知";
+  const temp =
+    day && day.dayTempC !== undefined && day.nightTempC !== undefined
+      ? `${day.nightTempC}°~${day.dayTempC}°`
+      : live?.temperatureC !== undefined
+        ? `${live.temperatureC}°`
+        : "";
+  const wind = day
+    ? joinWind(day.dayWind, day.dayPower)
+    : joinWind(live?.windDirection, live?.windPower);
+
+  const icon = el("span", "weather-icon", weatherIcon(text));
+  icon.setAttribute("aria-hidden", "true");
+  host.className = "head-weather";
+  host.append(icon);
+  // 方案里的天没写日期时，明确标出这是「今天」的天气，免得误读
+  if (todayFallback) host.append(el("span", "weather-day", "今天"));
+  host.append(el("strong", null, text));
+  if (temp) host.append(el("span", "weather-temp", temp));
+  // 城市和风向放不进一行，收进 tooltip
+  host.title = [data.city, shortDayDate(data.date), text, temp, wind].filter(Boolean).join(" ");
+  host.setAttribute("aria-label", `天气：${host.title}`);
+}
+
+function joinWind(direction, power) {
+  const parts = [direction, power ? `${power}级` : ""].filter(Boolean);
+  return parts.join(" ");
+}
+
 /** 交通方式 → 地图样式。颜色只有 6 种，打车与自驾共用一种，避免图上元素过杂 */
 const SEGMENT_STYLES = {
   walk: { label: "步行", icon: "🚶", color: "#0e9f8a", dashed: true, weight: 6 },
-  bicycle: { label: "骑行", icon: "🚲", color: "#d9822b", dashed: true, weight: 5 },
+  bicycle: { label: "骑行", icon: "🚲", color: "#d9822b", dashed: true, weight: 6 },
   subway: { label: "地铁", icon: "🚇", color: "#2f62d8", weight: 7 },
   bus: { label: "公交", icon: "🚌", color: "#1f9d55", weight: 7 },
   taxi: { label: "打车", icon: "🚕", color: "#3d4a5c", weight: 6 },
@@ -1484,6 +1900,29 @@ function metroColor(lineName) {
   const match = /(\d+)\s*号线/.exec(String(lineName ?? ""));
   if (!match) return null;
   return METRO_COLORS[Number(match[1])] ?? null;
+}
+
+/**
+ * 底图 canvas 在 CSS 里降了饱和度（缓解高架等道路颜色过艳），
+ * 但路线和底图画在同一个 canvas 里，会被一起降灰；
+ * 画线前按 saturate(1 / MAP_SATURATE) 的矩阵把颜色反向提饱和，抵消这次滤镜。
+ * MAP_SATURATE 必须与 style.css 里 `.map-stage .amap-layers canvas` 的 saturate 值一致。
+ */
+const MAP_SATURATE = 0.55;
+
+function keepLineSaturation(hex) {
+  const match = /^#([0-9a-f]{6})$/i.exec(String(hex));
+  if (!match) return hex;
+  const value = parseInt(match[1], 16);
+  const r = (value >> 16) & 255;
+  const g = (value >> 8) & 255;
+  const b = value & 255;
+  const s = 1 / MAP_SATURATE;
+  const toByte = (v) => Math.max(0, Math.min(255, Math.round(v)));
+  const red = toByte((0.213 + 0.787 * s) * r + (0.715 - 0.715 * s) * g + (0.072 - 0.072 * s) * b);
+  const green = toByte((0.213 - 0.213 * s) * r + (0.715 + 0.285 * s) * g + (0.072 - 0.072 * s) * b);
+  const blue = toByte((0.213 - 0.213 * s) * r + (0.715 - 0.715 * s) * g + (0.072 + 0.928 * s) * b);
+  return `#${[red, green, blue].map((v) => v.toString(16).padStart(2, "0")).join("")}`;
 }
 
 const TRANSPORT_OPTIONS = [
@@ -1531,7 +1970,8 @@ function legendLine(style, text) {
   const item = el("span", "legend-line");
   const swatch = el("b");
   swatch.style.borderTopColor = style.color;
-  swatch.style.borderTopStyle = style.dashed ? "dashed" : "solid";
+  // 地图上的线一律实线（虚线会把方向箭头截断），图例跟着用实线
+  swatch.style.borderTopStyle = "solid";
   item.append(swatch, document.createTextNode(text));
   return item;
 }
@@ -1540,10 +1980,24 @@ function dayColor(dayIndex) {
   return DAY_COLORS[dayIndex % DAY_COLORS.length];
 }
 
-/** 地图上的名称只保留前 8 个字，完整名称放在 hover title 里 */
+/** 紧凑场景（面板摘要、路段说明）只保留前 8 个字，完整名称放在 hover title 里 */
 function shortLabel(name) {
   const text = String(name ?? "");
   return text.length > 8 ? `${text.slice(0, 8)}…` : text;
+}
+
+/**
+ * 地图地点名不做「8 个字一刀切」：分店名（括号部分）往往才是区分点，
+ * 保留全文由 CSS 折成最多两行，只在超长时截断；
+ * 括号部分包成不可断行的整体，宁可整体换行，也不从括号中间劈开。
+ */
+function pinLabelHtml(name) {
+  const text = String(name ?? "").trim();
+  const clipped = text.length > 24 ? `${text.slice(0, 23)}…` : text;
+  return escapeHtml(clipped).replace(
+    /([（(][^（）()]*[)）])/g,
+    '<span class="pin-name-branch">$1</span>',
+  );
 }
 
 function renderAmap(plan) {
@@ -1558,21 +2012,19 @@ function renderAmap(plan) {
       viewMode: "2D",
       zoom: 13,
       zooms: [4, 18],
-      // 灰白底图信息最少，路线最突出；底色由 addMapTint 叠一层。
-      // 只留背景和道路，去掉 POI 名称，避免和我们的标签抢位置
-      mapStyle: "amap://styles/whitesmoke",
+      // 标准底图保留绿地、公园和水域的配色，能看出大致地貌；
+      // 只留背景和道路，去掉 POI 与建筑，避免和行程标签抢位置
+      mapStyle: "amap://styles/normal",
       features: ["bg", "road"],
       dragEnable: true,
       zoomEnable: true,
       scrollWheel: true,
       doubleClickZoom: true,
-      showLabel: true,
     });
     state.amapMap.addControl(new AMap.Scale());
     state.amapMap.addControl(new AMap.ToolBar({ position: "RB" }));
     // 某些版本里创建参数不生效，再显式设一次
     state.amapMap.setFeatures?.(["bg", "road"]);
-    addMapTint();
     // 缩放会改变标签之间的像素距离，结束后重新做避让；平移不改变相对位置，不用管
     state.amapMap.on("zoomend", scheduleLabelLayout);
     state.amapMap.on("complete", scheduleLabelLayout);
@@ -1597,10 +2049,15 @@ function renderAmap(plan) {
   const activeDay = plan.days[activeIndex];
   const markers = [];
   let seq = 0;
+  // 同一地点可能被经过多次（往返），完全相同的坐标会让编号叠成一个；按圆环错开几像素
+  const pinSlots = new Map();
 
   for (const stop of activeDay?.stops ?? []) {
     seq += 1;
     const position = [stop.location.lng, stop.location.lat];
+    const slotKey = `${stop.location.lng.toFixed(6)},${stop.location.lat.toFixed(6)}`;
+    const slot = pinSlots.get(slotKey) ?? 0;
+    pinSlots.set(slotKey, slot + 1);
     const pin = document.createElement("div");
     pin.className = `pin${state.skipped.has(stop.id) ? " is-skipped" : ""}${
       state.selectedStopId === stop.id ? " is-active" : ""
@@ -1614,19 +2071,21 @@ function renderAmap(plan) {
     const marker = new AMap.Marker({
       position,
       anchor: "center",
+      offset: slot === 0 ? undefined : new AMap.Pixel(...pinSlotOffsetPixels(slot)),
       content: pin,
       title: `${seq}. ${stop.name}`,
       zIndex: 120 + seq,
     });
     marker.on("click", () => selectStop(stop.id));
     markers.push(marker);
-    state.pinPoints.push(position);
+    state.pinPoints.push({ point: position, offset: slot === 0 ? null : pinSlotOffsetPixels(slot) });
 
     addMapLabel(map, {
       priority: 3,
       className: "map-label pin-name",
-      text: shortLabel(stop.name),
+      html: pinLabelHtml(stop.name),
       title: stop.name,
+      stopId: stop.id,
       anchors: [{ point: position, offsets: AROUND_PIN }],
       onClick: () => selectStop(stop.id),
     });
@@ -1670,16 +2129,11 @@ function renderAmap(plan) {
   setTimeout(scheduleLabelLayout, 400);
 }
 
-/**
- * 给灰白底图染一层底色。高德把底图和折线画在同一个 canvas 里，单独调底图透明度无效；
- * 所以在 canvas 与标记层之间插一层 multiply 混合的浅色：白/灰底图被染色，饱和的路线色几乎不变，
- * 标记和标签在它上面，完全不受影响。
- */
-function addMapTint() {
-  const layers = document.querySelector("#map .amap-layers");
-  const canvas = layers?.querySelector("canvas");
-  if (!canvas || layers.querySelector(".map-tint")) return;
-  canvas.after(el("div", "map-tint"));
+/** 同一坐标的第 2、3… 次停留：按圆环错开几像素，保证每个编号都能看到 */
+function pinSlotOffsetPixels(index) {
+  const angle = (Math.PI * 2 * (index - 1)) / 6;
+  const radius = 26;
+  return [Math.round(Math.cos(angle) * radius), Math.round(Math.sin(angle) * radius)];
 }
 
 function legsNote(data) {
@@ -1700,32 +2154,37 @@ function drawLegs(map, plan, data) {
   const overlays = [];
   const stopIndex = indexStops(plan);
   const activeDay = data.days[clampDayIndex(plan)];
+  const overlaps = computeLegOverlaps(activeDay?.legs ?? []);
 
   if (activeDay) {
     for (const leg of activeDay.legs) {
       const legKey = `${leg.fromStopId}>${leg.toStopId}`;
+      const overlap = overlaps.get(legKey) ?? { meters: 0, ratioShift: 0, shared: false, primary: true };
       const lines = [];
       let longest = null;
 
       const rides = (leg.segments ?? []).filter((segment) => RIDE_MODES.includes(segment.mode));
       for (const segment of leg.segments ?? []) {
-        const path = parsePolyline(segment.polyline);
-        if (path.length < 2) continue;
+        const rawPath = parsePolyline(segment.polyline);
+        if (rawPath.length < 2) continue;
+        // 往返的第二遍整体侧移 24m，两条线各自画方向，不会叠在一起互相打脸
+        const path = offsetPath(rawPath, overlap.meters);
         const style = SEGMENT_STYLES[segment.mode] ?? SEGMENT_STYLES.walk;
         const color = segment.mode === "subway" ? (metroColor(segment.lineName) ?? style.color) : style.color;
         const line = new AMap.Polyline({
           path,
-          strokeColor: color,
+          strokeColor: keepLineSaturation(color),
           strokeWeight: style.weight,
           strokeOpacity: 0.95,
-          strokeStyle: style.dashed ? "dashed" : "solid",
-          strokeDasharray: style.dashed ? [10, 7] : undefined,
+          // 一律实线：虚线 + showDir 时箭头会被虚线的断口截断，缩放时忽长忽短、看着像断线
+          strokeStyle: "solid",
           isOutline: true,
           outlineColor: "#ffffff",
           borderWeight: 2,
           lineJoin: "round",
           lineCap: "round",
-          showDir: !style.dashed,
+          // 方向由高德沿实线画箭头，长在线条上；往返两段各偏移一条，不会叠在一起
+          showDir: true,
           zIndex: segment.mode === "walk" ? 55 : 60,
           cursor: "pointer",
           extData: { legKey },
@@ -1734,18 +2193,14 @@ function drawLegs(map, plan, data) {
         lines.push(line);
         overlays.push(line);
 
-        // 步行/骑行默认是虚线，高德的 showDir 不生效，自己沿折线放方向箭头
-        if (segment.mode === "walk" || segment.mode === "bicycle") {
-          addWalkArrows(map, path, legKey, style.color);
-        }
-
         // 摘要标签放在最长的非步行分段上；全程步行时就放在步行段上
         const length = segment.distanceMeters ?? path.length;
         const weight = segment.mode === "walk" ? length * 0.2 : length;
         if (!longest || weight > longest.weight) longest = { path, weight };
 
         const rideIndex = rides.indexOf(segment);
-        if (rideIndex >= 0) {
+        // 往返共用的路只保留去程的「X号口进 / 下车」，否则同一站上会同时出现一对反向标注
+        if (rideIndex >= 0 && (!overlap.shared || overlap.primary)) {
           addGateLabels(map, segment, path, legKey, {
             first: rideIndex === 0,
             last: rideIndex === rides.length - 1,
@@ -1758,18 +2213,20 @@ function drawLegs(map, plan, data) {
         const from = stopIndex.get(leg.fromStopId);
         const to = stopIndex.get(leg.toStopId);
         if (!from || !to) continue;
-        const path = [
+        const rawPath = [
           [from.location.lng, from.location.lat],
           [to.location.lng, to.location.lat],
         ];
+        // 同上：往返的第二遍侧移，两条线各画各的方向
+        const path = offsetPath(rawPath, overlap.meters);
         const style = SEGMENT_STYLES[MODE_TO_SEGMENT[leg.mode]] ?? SEGMENT_STYLES.walk;
         const line = new AMap.Polyline({
           path,
-          strokeColor: style.color,
-          strokeWeight: 3,
+          strokeColor: keepLineSaturation(style.color),
+          strokeWeight: 5,
           strokeOpacity: 0.45,
-          strokeStyle: "dashed",
-          strokeDasharray: [4, 8],
+          strokeStyle: "solid",
+          showDir: true,
           zIndex: 50,
           extData: { legKey },
         });
@@ -1782,19 +2239,17 @@ function drawLegs(map, plan, data) {
 
       if (longest) {
         const style = SEGMENT_STYLES[MODE_TO_SEGMENT[leg.mode]] ?? SEGMENT_STYLES.walk;
-        const toStop = stopIndex.get(leg.toStopId);
-        const target =
-          (leg.mode === "walking" || leg.mode === "bicycling") && toStop
-            ? ` → ${shortLabel(toStop.name)}`
-            : "";
+        // 图上只标交通方式：起终点有编号和地名、线路耗时有方案面板，标签写多了反而放不下
+        const text = style.label + (leg.error ? " · 未算出" : "");
         addMapLabel(map, {
           priority: 1,
           className: `map-label leg-chip${leg.inferred ? " is-inferred" : ""}${leg.error ? " is-error" : ""}`,
-          html: `<i style="background:${style.color}">${style.icon}</i>${escapeHtml(legChipText(leg) + target)}`,
+          html: `<i style="background:${style.color}">${style.icon}</i>${escapeHtml(text)}`,
           title: leg.inferred ? "方案未指定交通方式，按距离推荐；点击查看详情" : "点击查看这段怎么走",
           color: style.color,
-          anchors: [0.5, 0.4, 0.6, 0.3, 0.7, 0.2, 0.8, 0.12, 0.88].map((ratio) => ({
-            point: pointAlong(longest.path, ratio),
+          anchors: [0.42, 0.3, 0.54, 0.18, 0.66, 0.78, 0.06, 0.9].map((ratio) => ({
+            // 反向路段的 ratioShift 是负数，取模后再转正，避免得到负的比例
+            point: pointAlong(longest.path, (((ratio + overlap.ratioShift) % 1) + 1) % 1),
             offsets: ON_LINE,
           })),
           legKey,
@@ -1811,46 +2266,117 @@ function drawLegs(map, plan, data) {
 
 const RIDE_MODES = ["subway", "bus", "railway"];
 
-/** 沿步行/骑行折线放 2-3 个方向箭头：虚线本身没有方向感 */
-function addWalkArrows(map, path, legKey, color) {
-  if (path.length < 2) return;
-  const count = path.length >= 6 ? 3 : 2;
-  const ratios = count === 3 ? [0.25, 0.55, 0.82] : [0.4, 0.75];
-  const markers = [];
-
-  for (const ratio of ratios) {
-    const index = Math.min(path.length - 2, Math.max(0, Math.round((path.length - 1) * ratio)));
-    const point = path[index];
-    const next = path[index + 1];
-    if (!point || !next) continue;
-
-    const node = document.createElement("div");
-    node.className = "walk-arrow";
-    node.style.setProperty("--arrow-color", color);
-    node.style.transform = `rotate(${bearing(point, next)}deg)`;
-    node.innerHTML =
-      '<svg viewBox="0 0 10 12" width="8" height="10" aria-hidden="true"><path d="M5 1 L9 10 L5 8 L1 10 Z" fill="#fff"/></svg>';
-
-    const marker = new AMap.Marker({
-      position: point,
-      anchor: "center",
-      content: node,
-      zIndex: 66,
-      title: "步行方向",
-    });
-    marker.on("click", () => selectLeg(legKey));
-    markers.push(marker);
+/**
+ * 找出同一天里几乎重合的路段（典型是原路往返），
+ * 给后出现的那段一个侧向偏移和不同的标签位置，避免线和标签叠在一起。
+ */
+function computeLegOverlaps(legs) {
+  const result = new Map();
+  const items = [];
+  for (const leg of legs) {
+    const points = parsePolyline(leg.polyline);
+    if (points.length >= 2) items.push({ leg, key: `${leg.fromStopId}>${leg.toStopId}`, points });
   }
 
-  if (markers.length) map.add(markers);
+  const groups = [];
+  for (const item of items) {
+    let group = groups.find((candidate) => candidate.some((other) => sameRoute(other, item)));
+    if (!group) {
+      group = [];
+      groups.push(group);
+    }
+    group.push(item);
+  }
+
+  for (const group of groups) {
+    if (group.length < 2) continue;
+    group.forEach((item, index) => {
+      // shared：这段路当天被走了不止一遍（往返），同一条路上两个方向的箭头会互相打架，不画方向
+      const shared = group.length > 1;
+      const primary = index === 0;
+      if (index === 0) {
+        result.set(item.key, { meters: 0, ratioShift: 0, shared, primary });
+        return;
+      }
+      const step = Math.ceil(index / 2);
+      const meters = (index % 2 === 1 ? 1 : -1) * 24 * step;
+      // 往返的两段方向相反，标签要往相反的方向挪，否则两个标签会落在同一段上叠住
+      const shift = 0.32 + 0.14 * (index - 1);
+      const ratioShift = isReverseRoute(group[0], item) ? -shift : shift;
+      result.set(item.key, { meters, ratioShift, shared, primary });
+    });
+  }
+  return result;
 }
 
-/** 以正北为 0°，顺时针角度，用于旋转箭头 */
-function bearing(a, b) {
-  const midLat = ((a[1] + b[1]) / 2) * (Math.PI / 180);
-  const dx = (b[0] - a[0]) * Math.cos(midLat);
-  const dy = b[1] - a[1];
-  return (Math.atan2(dx, dy) * 180) / Math.PI;
+function sameRoute(a, b) {
+  return routeDistance(a, b, false) < 45 || routeDistance(a, b, true) < 45;
+}
+
+/** A→B 与 B→A 的折线是否互为反向；用于把两个标签挪到相反的两段上 */
+function isReverseRoute(a, b) {
+  return routeDistance(a, b, true) < routeDistance(a, b, false);
+}
+
+/** 两条折线按比例取点的平均距离（米）；reverse 表示按相反方向比对 */
+function routeDistance(a, b, reverse) {
+  const family = (item) =>
+    item.leg.mode === "walking" || item.leg.mode === "bicycling" ? "walk" : item.leg.mode;
+  if (family(a) !== family(b)) return Number.POSITIVE_INFINITY;
+
+  const lengthA = pathLengthMeters(a.points);
+  const lengthB = pathLengthMeters(b.points);
+  if (!lengthA || !lengthB) return Number.POSITIVE_INFINITY;
+  if (Math.min(lengthA, lengthB) / Math.max(lengthA, lengthB) < 0.55) return Number.POSITIVE_INFINITY;
+
+  const ratios = [0.1, 0.3, 0.5, 0.7, 0.9];
+  let sum = 0;
+  for (const ratio of ratios) {
+    const p = pointAlong(a.points, ratio);
+    const q = pointAlong(b.points, reverse ? 1 - ratio : ratio);
+    if (!p || !q) return Number.POSITIVE_INFINITY;
+    sum += pointDistanceMeters(p, q);
+  }
+  return sum / ratios.length;
+}
+
+function pointDistanceMeters(a, b) {
+  const lat = ((a[1] + b[1]) / 2) * (Math.PI / 180);
+  const dx = (a[0] - b[0]) * 111320 * Math.cos(lat);
+  const dy = (a[1] - b[1]) * 111320;
+  return Math.hypot(dx, dy);
+}
+
+function pathLengthMeters(points) {
+  let total = 0;
+  for (let index = 1; index < points.length; index += 1) {
+    total += pointDistanceMeters(points[index - 1], points[index]);
+  }
+  return total;
+}
+
+/** 沿折线法线方向平移，端点处收敛为 0，避免偏移后和站点脱开 */
+function offsetPath(points, meters) {
+  if (!meters || points.length < 2) return points;
+  const lat0 = ((points[0][1] + points[points.length - 1][1]) / 2) * (Math.PI / 180);
+  const mx = 111320 * Math.cos(lat0);
+  const my = 111320;
+
+  return points.map((point, index) => {
+    const prev = points[Math.max(0, index - 1)];
+    const next = points[Math.min(points.length - 1, index + 1)];
+    const dx = (next[0] - prev[0]) * mx;
+    const dy = (next[1] - prev[1]) * my;
+    const length = Math.hypot(dx, dy) || 1;
+    const nx = -dy / length;
+    const ny = dx / length;
+    const t = index / (points.length - 1);
+    const taper = Math.min(1, Math.sin(Math.PI * t) * 1.7);
+    return [
+      point[0] + (nx * meters * taper) / mx,
+      point[1] + (ny * meters * taper) / my,
+    ];
+  });
 }
 
 /**
@@ -1896,7 +2422,10 @@ function legChipText(leg) {
   const parts = [];
   const lineNames = [...new Set(rides.map((segment) => shortLine(segment.lineName)).filter(Boolean))];
   if (RIDE_MODES.includes(leg.mode) && lineNames.length) {
-    parts.push(lineNames.slice(0, 2).join("→") + (lineNames.length > 2 ? "…" : ""));
+    // 换乘几段就写几段，别截成「15号线→1号线…」；全是地铁时合成「15→1→9→11号线」，
+    // 既写全换乘又不把标签撑长（标签太宽会被避让算法判定放不下而整个隐藏）
+    const nums = lineNames.map((name) => /^(\d+)号线$/.exec(name)?.[1]);
+    parts.push(nums.every(Boolean) ? `${nums.join("→")}号线` : lineNames.join("→"));
   } else {
     parts.push(SEGMENT_STYLES[MODE_TO_SEGMENT[leg.mode]]?.label ?? "路线");
     if (leg.mode === "walking" || leg.mode === "bicycling") parts.push(shortDistance(leg.distanceMeters));
@@ -1998,13 +2527,24 @@ function layoutLabels() {
     return [pixel.x ?? pixel.getX(), pixel.y ?? pixel.getY()];
   };
 
-  const placed = state.pinPoints.map((point) => {
+  const placed = state.pinPoints.map(({ point, offset }) => {
     const [x, y] = toPixel(point);
-    return { x1: x - PIN_RADIUS, y1: y - PIN_RADIUS, x2: x + PIN_RADIUS, y2: y + PIN_RADIUS };
+    const [dx, dy] = offset ?? [0, 0];
+    return {
+      x1: x + dx - PIN_RADIUS,
+      y1: y + dy - PIN_RADIUS,
+      x2: x + dx + PIN_RADIUS,
+      y2: y + dy + PIN_RADIUS,
+    };
   });
 
   const labels = [...state.mapLabels].sort((a, b) => a.priority - b.priority);
   for (const label of labels) {
+    // 选中某段路时被淡出的站点名直接隐藏，也不参与避让，不挡着别的标签
+    if (label.node.classList.contains("is-muted")) {
+      label.marker.hide();
+      continue;
+    }
     label.marker.show();
     // 首次布局时节点可能还没挂进 DOM，量不到就按字数估算，下次缩放再量真实尺寸
     if (!label.size && label.node.offsetWidth) {
@@ -2029,7 +2569,7 @@ function layoutLabels() {
           y2: cy + h / 2 + LABEL_GAP,
         };
         if (!placed.some((other) => overlaps(box, other))) {
-          chosen = { cx, cy, box };
+          chosen = { cx, cy, box, anchor: [ax, ay] };
           break;
         }
       }
@@ -2042,19 +2582,37 @@ function layoutLabels() {
       const anchor = label.anchors.find((item) => item.point);
       const [ax, ay] = toPixel(anchor.point);
       const cy = label.priority === 1 ? ay - 20 : ay + h / 2 + PIN_RADIUS;
-      chosen = { cx: ax, cy, box: { x1: ax - w / 2, y1: cy - h / 2, x2: ax + w / 2, y2: cy + h / 2 } };
+      chosen = { cx: ax, cy, box: { x1: ax - w / 2, y1: cy - h / 2, x2: ax + w / 2, y2: cy + h / 2 }, anchor: [ax, ay] };
     }
     if (!chosen) {
       label.marker.hide();
       continue;
     }
     placed.push(chosen.box);
+    bindLeader(label, chosen);
     label.marker.setPosition(map.containerToLngLat(new AMap.Pixel(chosen.cx, chosen.cy)));
   }
 }
 
 function overlaps(a, b) {
   return a.x1 < b.x2 && a.x2 > b.x1 && a.y1 < b.y2 && a.y2 > b.y1;
+}
+
+/**
+ * 标签被避让推离线路时，用一个小三角指回自己的锚点。
+ * 往返路线两条线挨得很近，没有这个指示就分不清标签属于哪一条。
+ */
+function bindLeader(label, chosen) {
+  const node = label.node;
+  if (!node?.classList.contains("leg-chip")) return;
+  const dx = chosen.anchor[0] - chosen.cx;
+  const dy = chosen.anchor[1] - chosen.cy;
+  if (Math.hypot(dx, dy) < 6) {
+    node.removeAttribute("data-side");
+    return;
+  }
+  node.dataset.side =
+    Math.abs(dy) >= Math.abs(dx) ? (dy < 0 ? "up" : "down") : dx < 0 ? "left" : "right";
 }
 
 /** 按折线长度比例取点（不是按点数，点密集的弯道不会把标签拽过去） */
@@ -2101,7 +2659,18 @@ function applyLegSelection() {
       line.setOptions({ strokeOpacity: dim ? 0.22 : 0.95, zIndex: key === selected ? 70 : 60 });
     }
   }
+  // 选中一段路时只看这段：其余站点的圆点编号和名称淡出，保留这段的两个端点
+  const selectedEntry = selected ? state.legOverlays?.get(selected) : null;
+  const keepStops = selectedEntry
+    ? new Set([selectedEntry.leg.fromStopId, selectedEntry.leg.toStopId])
+    : null;
+  for (const [stopId, pin] of state.markerEls ?? []) {
+    pin.classList.toggle("is-muted", Boolean(keepStops) && !keepStops.has(stopId));
+  }
   for (const label of state.mapLabels ?? []) {
+    if (label.stopId) {
+      label.node.classList.toggle("is-muted", Boolean(keepStops) && !keepStops.has(label.stopId));
+    }
     if (!label.legKey) continue;
     label.node.classList.toggle("is-dim", Boolean(selected) && label.legKey !== selected);
     label.node.classList.toggle("is-active", label.legKey === selected);
@@ -2143,12 +2712,15 @@ function renderLegCard() {
   const steps = el("ol", "leg-steps");
   for (const segment of leg.segments ?? []) {
     const style = SEGMENT_STYLES[segment.mode] ?? SEGMENT_STYLES.walk;
+    // 与方案面板、地图上的线路颜色保持一致：地铁按线路取色，其余按交通方式取色
+    const segColor =
+      segment.mode === "subway" ? (metroColor(segment.lineName) ?? style.color) : style.color;
     const item = el("li");
-    item.style.setProperty("--seg-color", style.color);
+    item.style.setProperty("--seg-color", segColor);
     item.classList.toggle("is-dashed", Boolean(style.dashed));
     item.append(el("span", "leg-step-icon", style.icon));
     const body = el("div");
-    body.append(el("p", "leg-step-main", segmentHeadline(segment)));
+    body.append(renderStepHeadline(segment, segColor));
     const detail = segmentDetail(segment);
     if (detail) body.append(el("p", "leg-step-sub", detail));
     item.append(body);
@@ -2162,6 +2734,24 @@ function renderLegCard() {
 
   card.addEventListener("click", (event) => event.stopPropagation());
   els.mapStage.append(card);
+}
+
+/** 步骤标题：有线路名时用带线路色的胶囊标签（与方案面板一致），否则退回纯文本 */
+function renderStepHeadline(segment, color) {
+  const main = el("p", "leg-step-main");
+  const hasLine = segment.lineName && segment.mode !== "walk" && segment.mode !== "bicycle";
+  if (!hasLine) {
+    main.textContent = segmentHeadline(segment);
+    return main;
+  }
+  const badge = el("span", "route-badge leg-step-badge", shortLine(segment.lineName));
+  badge.style.background = color;
+  main.append(badge);
+  const meta = [];
+  if (segment.stopCount) meta.push(`${segment.stopCount} 站`);
+  if (segment.durationSeconds) meta.push(formatDuration(segment.durationSeconds));
+  if (meta.length) main.append(el("span", "leg-step-meta", meta.join(" · ")));
+  return main;
 }
 
 function segmentHeadline(segment) {
@@ -2382,6 +2972,7 @@ function resetUi() {
   state.adoptedPlanId = null;
   state.skipped.clear();
   state.current = null;
+  state.turn = null;
   state.toolChips.clear();
   setBusy(false);
   els.log.innerHTML = welcomeHTML;
@@ -2390,6 +2981,7 @@ function resetUi() {
   renderPlans();
   showMapPlaceholder();
   renderLegend(null);
+  renderUsage(null);
   setConn("reconnecting");
 }
 

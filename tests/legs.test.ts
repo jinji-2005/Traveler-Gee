@@ -5,6 +5,7 @@ import { normalizeTransit } from "../src/amap/normalize.js";
 import type { LngLat, PoiSummary, RoutePlan } from "../src/amap/types.js";
 import { inferTransportMode, planTripLegs } from "../src/trip/legs.js";
 import type { TripPlan, TripStop } from "../src/trip/types.js";
+import { distanceMeters } from "../src/utils/geo.js";
 
 const A: LngLat = { lng: 121.475, lat: 31.235 };
 const B: LngLat = { lng: 121.49, lat: 31.24 };
@@ -211,4 +212,69 @@ test("按 busline.type 判断地铁：终点叫「XX地铁站」的公交不会�
   // 有地铁的方案优先，即使它更慢一些
   assert.equal(route?.legs?.[0]?.mode, "subway");
   assert.equal(route?.legs?.[0]?.lineName, "地铁14号线(封浜--桂桥路)");
+});
+
+test("打车绕行离谱时改成就近下车 + 步行，并说明原因", async () => {
+  const origin: LngLat = { lng: 121.484628, lat: 31.238101 };
+  const target: LngLat = { lng: 121.490405, lat: 31.239137 };
+  const { amap, calls } = fakeAmap({
+    planRoute: (params) => {
+      if (params.mode === "driving") {
+        const isDropOff = distanceMeters(params.destination, target) > 30;
+        if (isDropOff) {
+          return pathRoute("driving", params.origin, params.destination, {
+            distanceMeters: 456,
+            durationSeconds: 240,
+            costYuan: 14,
+          });
+        }
+        // 复刻外滩的实际返回：直线 561m 却绕了 10km，最后 4.6km 还在滨江绿道上
+        return pathRoute("driving", params.origin, params.destination, {
+          distanceMeters: 10_181,
+          durationSeconds: 3_120,
+          costYuan: 31,
+          polyline: "121.484628,31.238101;121.493,31.239;121.490405,31.239137",
+        });
+      }
+      return pathRoute(params.mode, params.origin, params.destination, {
+        distanceMeters: 173,
+        durationSeconds: 120,
+      });
+    },
+  });
+
+  const result = await planTripLegs(amap, plan([stop("a", origin), stop("b", target, "taxi")]));
+  const leg = result.days[0]?.legs[0];
+
+  assert.equal(leg?.mode, "taxi");
+  assert.deepEqual(
+    leg?.segments.map((segment) => segment.mode),
+    ["taxi", "walk"],
+  );
+  assert.equal(leg?.costYuan, 14);
+  assert.ok((leg?.distanceMeters ?? 0) < 1_000, "距离应回落到一公里以内");
+  assert.match(leg?.note ?? "", /步行/);
+  assert.ok(
+    calls.some((call) => call.mode === "walking"),
+    "应该补一段步行",
+  );
+});
+
+test("正常距离的打车路线不会被拆成下车 + 步行", async () => {
+  const { amap } = fakeAmap({
+    planRoute: (params) =>
+      pathRoute(params.mode, params.origin, params.destination, {
+        distanceMeters: 1_200,
+        durationSeconds: 600,
+        costYuan: 14,
+      }),
+  });
+  const result = await planTripLegs(amap, plan([stop("a", A), stop("b", B, "taxi")]));
+  const leg = result.days[0]?.legs[0];
+
+  assert.deepEqual(
+    leg?.segments.map((segment) => segment.mode),
+    ["taxi"],
+  );
+  assert.equal(leg?.note, undefined);
 });
