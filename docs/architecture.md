@@ -106,7 +106,7 @@ Agent、对话上下文和 `TripPlanStore`，刷新页面只重连 SSE，不会�
 | `GET /api/sessions/:id/plans/:planId/export` | 一键下载 zip：每天一张路线图 PNG + 行程方案 Markdown/JSON |
 | `PATCH /api/sessions/:id/plans/:planId` | 编辑方案：标题 / 摘要 / 总预算 / 停靠点，校验后写回并同步给 Agent |
 | `GET /api/sessions/:id/places?q=&city=` | 「添加地点」时搜索候选 POI（只返回名称、地址、坐标） |
-| `GET /api/sessions/:id/stops/photo?name=&location=&city=` | 点选地点时现查高德 POI 实景图（周边搜 → 全国搜 → 详情兜底） |
+| `GET /api/sessions/:id/stops/photo?name=&location=&city=` | 点选地点时现查高德 POI 实景图：周边 + 关键词搜索合并候选，按「封面图 → 同名 → 距离」排序，返回最多 8 张（主 POI 不足 3 张时从同名 POI 补图） |
 | `DELETE /api/sessions/:id` | 显式删除会话并释放 Agent；新建会话不再自动删旧会话 |
 | `GET /api/config` | 下发浏览器地图所需的 JS API Key（不含模型 Key 与 Web 服务 Key） |
 | `GET /data/*` | 托管 `data/` 下的静态地图等运行期产物 |

@@ -118,6 +118,25 @@
     </main>
 
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+    <div class="photo-lightbox" id="photo-lightbox" role="dialog" aria-modal="true" aria-label="地点大图" hidden>
+      <button class="photo-lightbox-close" id="photo-lightbox-close" type="button" aria-label="关闭大图">×</button>
+      <figure class="photo-lightbox-figure">
+        <div class="photo-lightbox-stage">
+          <button class="photo-lightbox-nav is-prev" id="photo-lightbox-prev" type="button" aria-label="上一张" hidden>‹</button>
+          <img class="photo-lightbox-img" id="photo-lightbox-img" alt="" decoding="async" referrerpolicy="no-referrer" />
+          <button class="photo-lightbox-nav is-next" id="photo-lightbox-next" type="button" aria-label="下一张" hidden>›</button>
+        </div>
+        <figcaption>
+          <div class="photo-lightbox-caption">
+            <strong id="photo-lightbox-name"></strong>
+            <span id="photo-lightbox-note"></span>
+          </div>
+          <span class="photo-lightbox-count" id="photo-lightbox-count"></span>
+        </figcaption>
+      </figure>
+    </div>
+
     <script type="module" src="/app.js"></script>
   </body>
 </html>
