@@ -2,10 +2,10 @@ import JSZip from "jszip";
 import type { AmapClient } from "../amap/client.js";
 import { renderRouteMap, type MapLeg, type MapStop } from "../render/route-map.js";
 import { fitViewport } from "../render/projection.js";
-import type { TripPlan } from "../trip/types.js";
+import type { TripPlan, TripTransportMode } from "../trip/types.js";
 import { formatDistance, formatDuration } from "../utils/format.js";
 import { parsePolyline } from "../utils/geo.js";
-import type { PlanLeg, PlanLegsResponse } from "./session-manager.js";
+import type { LegSegment, PlanLeg, PlanLegsResponse } from "../trip/legs.js";
 
 export interface PlanArchive {
   buffer: Buffer;
@@ -75,14 +75,7 @@ async function renderDayMap(
     if (!next) return;
     const leg = dayLegs.find((item) => item.fromStopId === stop.id && item.toStopId === next.id);
     if (!leg || !leg.polyline) return;
-    mapLegs.push({
-      from: index,
-      to: index + 1,
-      mode: leg.mode === "walking" ? "walk" : "driving",
-      distanceMeters: leg.distanceMeters,
-      durationSeconds: leg.durationSeconds,
-      polyline: parsePolyline(leg.polyline),
-    });
+    mapLegs.push(toMapLeg(leg, index));
   });
 
   const points = [
@@ -104,6 +97,65 @@ async function renderDayMap(
     viewport,
     options: { title: `${plan.title} · ${day.label}`, showLegLabels: true },
   });
+}
+
+const MODE_LABELS: Record<TripTransportMode, string> = {
+  walking: "步行",
+  bicycling: "骑行",
+  subway: "地铁",
+  bus: "公交",
+  taxi: "打车",
+  driving: "自驾",
+  railway: "高铁/火车",
+};
+
+/** 地铁/公交/铁路段写成「地铁2号线：南京东路站（3号口进）→ 陆家嘴站（1号口出），2 站」 */
+function describeRide(segment: LegSegment): string {
+  const board = segment.fromStop
+    ? `${segment.fromStop}${segment.entrance ? `（${segment.entrance}进）` : ""}`
+    : "上车站";
+  const alight = segment.toStop
+    ? `${segment.toStop}${segment.exit ? `（${segment.exit}出）` : ""}`
+    : "下车站";
+  const count = segment.stopCount ? `，${segment.stopCount} 站` : "";
+  return `${segment.lineName}：${board} → ${alight}${count}`;
+}
+
+/** 把带分段的路线压成静态图渲染器的一条腿：首尾步行画成接驳虚线，中间合成主段 */
+function toMapLeg(leg: PlanLeg, index: number): MapLeg {
+  const base = {
+    from: index,
+    to: index + 1,
+    distanceMeters: leg.distanceMeters,
+    durationSeconds: leg.durationSeconds,
+  };
+  const rides = leg.segments.filter((segment) => segment.mode !== "walk");
+  const isPublic = rides.some((segment) => ["subway", "bus", "railway"].includes(segment.mode));
+  if (!isPublic) {
+    const mode = leg.mode === "walking" ? "walk" : leg.mode === "bicycling" ? "bicycling" : "driving";
+    return { ...base, mode, polyline: parsePolyline(leg.polyline) };
+  }
+
+  const first = leg.segments[0];
+  const last = leg.segments[leg.segments.length - 1];
+  const access = first?.mode === "walk" ? first : undefined;
+  const egress = last?.mode === "walk" && last !== first ? last : undefined;
+  const core = leg.segments.filter((segment) => segment !== access && segment !== egress);
+  const firstRide = rides[0];
+  const lastRide = rides[rides.length - 1];
+  return {
+    ...base,
+    mode: "transit",
+    polyline: parsePolyline(core.map((segment) => segment.polyline).join(";")),
+    accessPolyline: access ? parsePolyline(access.polyline) : undefined,
+    egressPolyline: egress ? parsePolyline(egress.polyline) : undefined,
+    line: [...new Set(rides.map((segment) => segment.lineName).filter(Boolean))].join(" → ") || undefined,
+    boardStation: firstRide?.fromStop,
+    alightStation: lastRide?.toStop,
+    boardExit: firstRide?.entrance,
+    alightExit: lastRide?.exit,
+    fareYuan: leg.costYuan,
+  };
 }
 
 /** 生成给人看的 Markdown 行程单 */
@@ -137,11 +189,15 @@ export function planToMarkdown(
           (item) => item.fromStopId === stop.id && item.toStopId === next.id,
         );
         if (leg && leg.polyline) {
+          const timing = leg.durationSeconds > 0 ? `，约 ${formatDuration(leg.durationSeconds)}` : "";
           lines.push(
-            `   - 前往「${next.name}」：${
-              leg.mode === "walking" ? "步行" : "驾车"
-            } ${formatDistance(leg.distanceMeters)}，约 ${formatDuration(leg.durationSeconds)}`,
+            `   - 前往「${next.name}」：${MODE_LABELS[leg.mode]} ${formatDistance(leg.distanceMeters)}${timing}`,
           );
+          for (const segment of leg.segments) {
+            if (segment.mode === "walk" || !segment.lineName) continue;
+            lines.push(`     - ${describeRide(segment)}`);
+          }
+          if (leg.note) lines.push(`     - ${leg.note}`);
         }
       }
       lines.push("");
