@@ -1,0 +1,168 @@
+import JSZip from "jszip";
+import type { AmapClient } from "../amap/client.js";
+import { renderRouteMap, type MapLeg, type MapStop } from "../render/route-map.js";
+import { fitViewport } from "../render/projection.js";
+import type { TripPlan } from "../trip/types.js";
+import { formatDistance, formatDuration } from "../utils/format.js";
+import { parsePolyline } from "../utils/geo.js";
+import type { PlanLeg, PlanLegsResponse } from "./session-manager.js";
+
+export interface PlanArchive {
+  buffer: Buffer;
+  filename: string;
+  warnings: string[];
+}
+
+/**
+ * 把一个方案打成压缩包：
+ * 每天一张路线图 PNG + Markdown 行程单 + 原始 JSON。
+ * 某天的图渲染失败时降级为只打行程单，不阻断整个下载。
+ */
+export async function buildPlanArchive(input: {
+  plan: TripPlan;
+  legs: PlanLegsResponse;
+  amap: AmapClient;
+}): Promise<PlanArchive> {
+  const { plan, legs, amap } = input;
+  const warnings: string[] = [];
+  const zip = new JSZip();
+  const folder = zip.folder(safeName(plan.title)) ?? zip;
+
+  for (const [dayIndex, day] of plan.days.entries()) {
+    const dayLegs = legs.days[dayIndex]?.legs ?? [];
+    if (day.stops.length < 2) continue;
+
+    try {
+      const png = await renderDayMap(amap, plan, day, dayLegs);
+      folder.file(`行程图-${dayIndex + 1}-${safeName(day.label)}.png`, png);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      warnings.push(`第 ${dayIndex + 1} 天路线图生成失败：${message}`);
+    }
+  }
+
+  folder.file("行程方案.md", planToMarkdown(plan, legs, warnings));
+  folder.file("行程方案.json", JSON.stringify({ plan, legs }, null, 2));
+
+  const buffer = await zip.generateAsync({
+    type: "nodebuffer",
+    compression: "DEFLATE",
+    compressionOptions: { level: 6 },
+  });
+
+  return {
+    buffer,
+    filename: `行迹-${safeName(plan.title)}-v${plan.revision}.zip`,
+    warnings,
+  };
+}
+
+async function renderDayMap(
+  amap: AmapClient,
+  plan: TripPlan,
+  day: TripPlan["days"][number],
+  dayLegs: PlanLeg[],
+): Promise<Buffer> {
+  const stops: MapStop[] = day.stops.map((stop) => ({
+    name: stop.name,
+    time: stop.time,
+    location: stop.location,
+  }));
+
+  const mapLegs: MapLeg[] = [];
+  day.stops.forEach((stop, index) => {
+    const next = day.stops[index + 1];
+    if (!next) return;
+    const leg = dayLegs.find((item) => item.fromStopId === stop.id && item.toStopId === next.id);
+    if (!leg || !leg.polyline) return;
+    mapLegs.push({
+      from: index,
+      to: index + 1,
+      mode: leg.mode === "walking" ? "walk" : "driving",
+      distanceMeters: leg.distanceMeters,
+      durationSeconds: leg.durationSeconds,
+      polyline: parsePolyline(leg.polyline),
+    });
+  });
+
+  const points = [
+    ...day.stops.map((stop) => stop.location),
+    ...mapLegs.flatMap((leg) => leg.polyline),
+  ];
+  const viewport = fitViewport(points, { width: 1400, height: 1000 });
+  const base = await amap.staticMapBase({
+    center: viewport.center,
+    zoom: viewport.zoom,
+    width: viewport.width,
+    height: viewport.height,
+  });
+
+  return renderRouteMap({
+    base,
+    stops,
+    legs: mapLegs,
+    viewport,
+    options: { title: `${plan.title} · ${day.label}`, showLegLabels: true },
+  });
+}
+
+/** 生成给人看的 Markdown 行程单 */
+export function planToMarkdown(
+  plan: TripPlan,
+  legs?: PlanLegsResponse,
+  warnings: string[] = [],
+): string {
+  const lines: string[] = [`# ${plan.title}`, ""];
+  if (plan.summary) lines.push(plan.summary, "");
+
+  lines.push(
+    `- 预算：${plan.budgetYuan != null ? `¥${plan.budgetYuan}` : "未设置"}`,
+    `- 天数：${plan.days.length} 天`,
+    `- 导出时间：${new Date().toLocaleString("zh-CN", { hour12: false })}`,
+    "",
+  );
+
+  plan.days.forEach((day, dayIndex) => {
+    lines.push(`## ${day.label}${day.date ? `（${day.date}）` : ""}`, "");
+    const dayLegs = legs?.days[dayIndex]?.legs ?? [];
+
+    day.stops.forEach((stop, stopIndex) => {
+      lines.push(`${stopIndex + 1}. **${stop.time} ${stop.name}**`);
+      if (stop.stayMinutes) lines.push(`   - 建议停留：${stop.stayMinutes} 分钟`);
+      if (stop.note) lines.push(`   - 备注：${stop.note}`);
+
+      const next = day.stops[stopIndex + 1];
+      if (next) {
+        const leg = dayLegs.find(
+          (item) => item.fromStopId === stop.id && item.toStopId === next.id,
+        );
+        if (leg && leg.polyline) {
+          lines.push(
+            `   - 前往「${next.name}」：${
+              leg.mode === "walking" ? "步行" : "驾车"
+            } ${formatDistance(leg.distanceMeters)}，约 ${formatDuration(leg.durationSeconds)}`,
+          );
+        }
+      }
+      lines.push("");
+    });
+  });
+
+  if (warnings.length > 0) {
+    lines.push("## 导出提醒", "");
+    for (const warning of warnings) lines.push(`- ${warning}`);
+    lines.push("");
+  }
+
+  lines.push("---", "由「行迹」生成 · 路线与耗时来自高德实时规划 · 价格与营业时间以现场为准");
+  return lines.join("\n");
+}
+
+/** 文件名里去掉路径分隔符和 Windows 不允许的字符 */
+function safeName(value: string): string {
+  const cleaned = value
+    .replace(/[\\/:*?"<>|]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  return (cleaned || "行程").slice(0, 40);
+}

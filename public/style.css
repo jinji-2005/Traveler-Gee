@@ -1445,3 +1445,141 @@ button {
     align-items: center;
   }
 }
+
+/* ---------- 只读方案头 / 编辑开关 ---------- */
+
+.plan-head-main {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.plan-head-right {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.save-badge:empty {
+  display: none;
+}
+
+.plan-btn {
+  border: 1px solid var(--line-strong);
+  background: transparent;
+  color: var(--ink);
+  border-radius: 999px;
+  padding: 5px 13px;
+  font-size: 12px;
+  transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
+}
+
+.plan-btn:hover {
+  border-color: var(--ink);
+  background: var(--paper);
+}
+
+.plan-btn.is-primary {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: var(--paper);
+}
+
+.plan-btn.is-primary:hover {
+  background: #3a352e;
+}
+
+.edit-title {
+  width: 100%;
+  font-family: var(--serif);
+  font-size: 19px;
+  font-weight: 600;
+  color: var(--ink);
+  background: #fffef9;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 6px 10px;
+  margin-bottom: 6px;
+}
+
+.edit-summary {
+  width: 100%;
+  font: inherit;
+  font-size: 12.5px;
+  color: var(--ink);
+  background: #fffef9;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 6px 10px;
+  resize: vertical;
+  min-height: 52px;
+}
+
+.budget-text {
+  border-style: dashed;
+}
+
+.foot-hint {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.stop.is-selected {
+  background: var(--paper);
+  box-shadow: inset 0 0 0 1px var(--line-strong);
+}
+
+/* ---------- 地图标记名称 ---------- */
+
+.map-pin-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  transform: translateY(-2px);
+  cursor: pointer;
+}
+
+.map-pin-wrap .pin {
+  flex: 0 0 auto;
+}
+
+.pin-name {
+  background: rgba(255, 253, 248, 0.96);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 1px 7px;
+  font-size: 11px;
+  line-height: 1.6;
+  color: var(--ink);
+  white-space: nowrap;
+  max-width: 86px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  box-shadow: 0 2px 6px rgba(60, 44, 28, 0.16);
+}
+
+@media (max-width: 920px) {
+  .plan-head {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .plan-head-right {
+    justify-content: flex-start;
+  }
+
+  .pin-name {
+    display: none;
+  }
+}
+
+/* 无内容时不占位，减少页面上的说明性小字 */
+.map-note:empty {
+  display: none;
+}
+
+.plan-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}

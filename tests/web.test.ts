@@ -190,3 +190,17 @@ test("Web 服务：编辑方案预算与参数校验", async () => {
     server.close();
   }
 });
+test("Web 服务：未知方案的路线接口返回 404", async () => {
+  const server = await startTestServer();
+  try {
+    const created = (await (await fetch(`${server.base}/api/sessions`, { method: "POST" })).json()) as {
+      sessionId: string;
+    };
+    const missing = await fetch(
+      `${server.base}/api/sessions/${created.sessionId}/plans/nope/legs`,
+    );
+    assert.equal(missing.status, 404);
+  } finally {
+    server.close();
+  }
+});

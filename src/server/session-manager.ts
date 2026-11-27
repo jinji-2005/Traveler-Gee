@@ -5,12 +5,21 @@ import { createTravelSession, type TravelSession } from "../agent/session.js";
 import type { AppConfig } from "../config.js";
 import type { TripStoreEvent } from "../trip/store.js";
 import type { TripPlan, TripPlanPatch } from "../trip/types.js";
+import { distanceMeters } from "../utils/geo.js";
+import { buildPlanArchive, type PlanArchive } from "./export-plan.js";
 
 /** 单个会话最多同时保留的方案数与闲置回收时间 */
 const MAX_SESSIONS = 8;
 const IDLE_TIMEOUT_MS = 30 * 60_000;
 const REPLAY_LIMIT = 400;
 const SWEEP_INTERVAL_MS = 5 * 60_000;
+
+/** 相邻停靠点直线距离小于该值时优先步行，否则按驾车规划 */
+const WALK_LIMIT_METERS = 1_500;
+/** 单次最多计算的相邻路段数，防止多日行程一次打爆高德配额 */
+const MAX_LEGS = 24;
+/** 路线结果按 方案 id + revision 缓存，最多保留几份 */
+const MAX_LEG_CACHE = 16;
 
 const TOOL_LABELS: Record<string, string> = {
   amap_geocode: "解析地点",
@@ -58,6 +67,33 @@ export interface ChatHistoryItem {
   text: string;
 }
 
+/** 相邻两个停靠点之间的一段真实路线 */
+export interface PlanLeg {
+  fromStopId: string;
+  toStopId: string;
+  mode: "walking" | "driving";
+  distanceMeters: number;
+  durationSeconds: number;
+  /** "lng,lat;lng,lat"；为空表示这次没算出来 */
+  polyline: string;
+  error?: string;
+}
+
+export interface PlanDayLegs {
+  label: string;
+  date?: string;
+  legs: PlanLeg[];
+}
+
+/** 前端画地图用的整份路线数据 */
+export interface PlanLegsResponse {
+  planId: string;
+  revision: number;
+  days: PlanDayLegs[];
+  /** 路段数超过上限时只返回前 MAX_LEGS 段 */
+  truncated: boolean;
+}
+
 /**
  * 一个浏览器会话 = 一个 Pi Agent + 一个行程存储 + 若干条 SSE 连接。
  * 刷新页面会重新连接 SSE，但不新建会话，对话上下文保留。
@@ -73,6 +109,10 @@ export class WebSession {
   private replay: ServerEvent[] = [];
   /** 已同步给 Agent 的方案版本，避免重复注入 */
   private readonly lastSyncedRevision = new Map<string, number>();
+  private readonly legCache = new Map<string, PlanLegsResponse>();
+  private readonly legInflight = new Map<string, Promise<PlanLegsResponse>>();
+  private readonly exportCache = new Map<string, PlanArchive>();
+  private readonly exportInflight = new Map<string, Promise<PlanArchive>>();
   private readonly unsubscribeAgent: () => void;
   private readonly unsubscribeStore: () => void;
 
@@ -179,6 +219,138 @@ export class WebSession {
       }
     }
     return items;
+  }
+
+  /**
+   * 按相邻停靠点规划真实路线，供网页地图画线。
+   * 结果按方案 revision 缓存；同一版本并发请求合并成一次计算。
+   */
+  async planLegs(planId: string): Promise<PlanLegsResponse> {
+    const plan = this.travel.tripStore.get(planId);
+    if (!plan) throw new Error(`方案 ${planId} 不存在`);
+
+    const key = `${planId}:${plan.revision}`;
+    const cached = this.legCache.get(key);
+    if (cached) return cached;
+    const running = this.legInflight.get(key);
+    if (running) return running;
+
+    const task = this.computeLegs(plan, key).finally(() => this.legInflight.delete(key));
+    this.legInflight.set(key, task);
+    return task;
+  }
+
+  private async computeLegs(plan: TripPlan, key: string): Promise<PlanLegsResponse> {
+    let remaining = MAX_LEGS;
+    let truncated = false;
+    const days: PlanDayLegs[] = [];
+
+    for (const day of plan.days) {
+      const legs: PlanLeg[] = [];
+      for (let index = 0; index < day.stops.length - 1; index += 1) {
+        if (remaining <= 0) {
+          truncated = true;
+          break;
+        }
+        const from = day.stops[index];
+        const to = day.stops[index + 1];
+        if (!from || !to) continue;
+        remaining -= 1;
+
+        const straight = distanceMeters(from.location, to.location);
+        const mode = straight <= WALK_LIMIT_METERS ? "walking" : "driving";
+        const base = {
+          fromStopId: from.id,
+          toStopId: to.id,
+          mode,
+          distanceMeters: Math.round(straight),
+          durationSeconds: 0,
+          polyline: "",
+        } satisfies PlanLeg;
+
+        try {
+          const route = await this.travel.amap.planRoute({
+            origin: from.location,
+            destination: to.location,
+            mode,
+          });
+          if (!route || !route.polyline) {
+            legs.push({ ...base, polyline: "", error: "高德未返回可行路线" });
+            continue;
+          }
+          legs.push({
+            ...base,
+            distanceMeters: route.distanceMeters,
+            durationSeconds: route.durationSeconds,
+            polyline: route.polyline,
+          });
+        } catch (error) {
+          legs.push({
+            ...base,
+            polyline: "",
+            error: error instanceof Error ? error.message : "路线计算失败",
+          });
+        }
+      }
+      days.push({ label: day.label, date: day.date, legs });
+      if (truncated) break;
+    }
+
+    const response: PlanLegsResponse = { planId: plan.id, revision: plan.revision, days, truncated };
+    this.legCache.set(key, response);
+    this.pruneLegCache(plan.id, key);
+    return response;
+  }
+
+  /** 只保留当前方案最新版本的路线，再按总量兜底，避免内存无限涨 */
+  private pruneLegCache(planId: string, keepKey: string): void {
+    const prefix = `${planId}:`;
+    for (const key of [...this.legCache.keys()]) {
+      if (key.startsWith(prefix) && key !== keepKey) this.legCache.delete(key);
+    }
+    while (this.legCache.size > MAX_LEG_CACHE) {
+      const oldest = this.legCache.keys().next().value;
+      if (!oldest) break;
+      this.legCache.delete(oldest);
+    }
+  }
+
+  /**
+   * 生成「行程图 + 行程单」压缩包。
+   * 复用 planLegs 的路线缓存，按 revision 缓存 zip，避免重复渲染底图。
+   */
+  async exportPlan(planId: string): Promise<PlanArchive> {
+    const plan = this.travel.tripStore.get(planId);
+    if (!plan) throw new Error(`方案 ${planId} 不存在`);
+
+    const key = `${planId}:${plan.revision}`;
+    const cached = this.exportCache.get(key);
+    if (cached) return cached;
+    const running = this.exportInflight.get(key);
+    if (running) return running;
+
+    const task = (async () => {
+      const legs = await this.planLegs(planId);
+      const archive = await buildPlanArchive({ plan, legs, amap: this.travel.amap });
+      this.exportCache.set(key, archive);
+      this.pruneExportCache(planId, key);
+      return archive;
+    })().finally(() => this.exportInflight.delete(key));
+
+    this.exportInflight.set(key, task);
+    return task;
+  }
+
+  private pruneExportCache(planId: string, keepKey: string): void {
+    const prefix = `${planId}:`;
+    for (const key of [...this.exportCache.keys()]) {
+      if (key.startsWith(prefix) && key !== keepKey) this.exportCache.delete(key);
+    }
+    while (this.exportCache.size > MAX_LEG_CACHE) {
+      const oldest = this.exportCache.keys().next().value;
+      if (!oldest) break;
+      this.exportCache.delete(oldest);
+    }
   }
 
   dispose(): void {

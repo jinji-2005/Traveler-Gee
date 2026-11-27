@@ -97,6 +97,9 @@ Agent、对话上下文和 `TripPlanStore`，刷新页面只重连 SSE，不会�
 | `GET /api/sessions/:id/events` | SSE 事件流：`ready` / `delta` / `tool_start` / `tool_end` / `plan_saved` / `done` |
 | `POST /api/sessions/:id/messages` | 发送消息，立即返回 202，回复通过 SSE 流式推送 |
 | `POST /api/sessions/:id/plans/:planId/select` | 标记当前采纳的方案 |
+| `PATCH /api/sessions/:id/plans/:planId` | 用户在网页上编辑方案（预算/停靠点），并把新版本同步给 Agent |
+| `GET /api/sessions/:id/plans/:planId/legs` | 相邻停靠点的真实步行/驾车路线（polyline、距离、耗时），按 revision 缓存 |
+| `GET /api/sessions/:id/plans/:planId/export` | 一键下载 zip：每天一张路线图 PNG + 行程方案 Markdown/JSON |
 | `PATCH /api/sessions/:id/plans/:planId` | 编辑方案：标题 / 摘要 / 总预算 / 停靠点，校验后写回并同步给 Agent |
 | `GET /api/sessions/:id/places?q=&city=` | 「添加地点」时搜索候选 POI（只返回名称、地址、坐标） |
 | `DELETE /api/sessions/:id` | 结束时释放 Agent |

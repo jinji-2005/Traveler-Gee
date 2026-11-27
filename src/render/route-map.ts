@@ -43,6 +43,7 @@ const C = {
   muted: "#6B7280",
   walk: "#4B5563",
   transit: "#1E3A5F",
+  drive: "#1D4ED8",
   stop: "#E8453C",
   paper: "#FFFFFF",
   border: "#E5E7EB",
@@ -167,7 +168,7 @@ export function buildRouteOverlay(
   const parts: string[] = [];
 
   // 1. 路线：先画白色描边，再画主色；接驳步行用虚线，轨道段用实线
-  const drawPath = (points: PixelPoint[], kind: "walk" | "transit"): void => {
+  const drawPath = (points: PixelPoint[], kind: "walk" | "transit" | "drive"): void => {
     if (points.length < 2) return;
     const path = polylinePath(points);
     parts.push(
@@ -177,11 +178,13 @@ export function buildRouteOverlay(
       parts.push(
         `<path d="${path}" fill="none" stroke="${C.walk}" stroke-width="5" stroke-dasharray="12 9" stroke-linecap="round" stroke-linejoin="round"/>`,
       );
-    } else {
-      parts.push(
-        `<path d="${path}" fill="none" stroke="${C.transit}" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>`,
-      );
+      return;
     }
+    const color = kind === "drive" ? C.drive : C.transit;
+    const width = kind === "drive" ? 7 : 8;
+    parts.push(
+      `<path d="${path}" fill="none" stroke="${color}" stroke-width="${width}" stroke-linecap="round" stroke-linejoin="round"/>`,
+    );
   };
 
   const projectedLegs = legs.map((leg) => ({
@@ -196,7 +199,13 @@ export function buildRouteOverlay(
     drawPath(item.egress, "walk");
   }
   for (const item of projectedLegs) {
-    drawPath(item.points, item.leg.mode === "walk" ? "walk" : "transit");
+    const kind =
+      item.leg.mode === "walk"
+        ? "walk"
+        : item.leg.mode === "driving"
+          ? "drive"
+          : "transit";
+    drawPath(item.points, kind);
   }
 
   // 2. 路段标签
@@ -210,34 +219,50 @@ export function buildRouteOverlay(
       const direction = index % 2 === 0 ? -1 : 1;
       const offsetY = direction * (34 + Math.floor(index / 2) * 18);
 
-      const block =
-        leg.mode === "walk"
-          ? pillLabel(
-              anchor,
-              [
-                {
-                  text: `步行 ${distanceText(leg.distanceMeters)} · ${durationText(leg.durationSeconds)}`,
-                  size: 13,
-                  color: C.ink,
-                },
-              ],
-              "#FFFFFFF2",
-              C.border,
-              offsetY,
-            )
-          : (() => {
-              const label = transitLabel(leg);
-              return pillLabel(
-                anchor,
-                [
-                  { text: label.line, size: 15, weight: 700, color: "#FFFFFF" },
-                  { text: label.detail, size: 12, color: "#DCE7F5" },
-                ],
-                C.transit,
-                C.transit,
-                offsetY,
-              );
-            })();
+      const block = (() => {
+        if (leg.mode === "walk") {
+          return pillLabel(
+            anchor,
+            [
+              {
+                text: `步行 ${distanceText(leg.distanceMeters)} · ${durationText(leg.durationSeconds)}`,
+                size: 13,
+                color: C.ink,
+              },
+            ],
+            "#FFFFFFF2",
+            C.border,
+            offsetY,
+          );
+        }
+        if (leg.mode === "driving") {
+          return pillLabel(
+            anchor,
+            [
+              { text: "驾车", size: 14, weight: 700, color: "#FFFFFF" },
+              {
+                text: `${distanceText(leg.distanceMeters)} · ${durationText(leg.durationSeconds)}`,
+                size: 12,
+                color: "#DBEAFE",
+              },
+            ],
+            C.drive,
+            C.drive,
+            offsetY,
+          );
+        }
+        const label = transitLabel(leg);
+        return pillLabel(
+          anchor,
+          [
+            { text: label.line, size: 15, weight: 700, color: "#FFFFFF" },
+            { text: label.detail, size: 12, color: "#DCE7F5" },
+          ],
+          C.transit,
+          C.transit,
+          offsetY,
+        );
+      })();
 
       const safe = avoidOverlap(block, placed);
       placed.push(safe);
@@ -288,18 +313,35 @@ export function buildRouteOverlay(
     );
   }
 
-  // 5. 图例（仅当同时存在步行与公共交通）
-  const hasWalk = legs.some((leg) => leg.mode === "walk" || (leg.accessPolyline?.length ?? 0) > 0);
-  const hasTransit = legs.some((leg) => leg.mode !== "walk");
-  if (hasWalk && hasTransit) {
+  // 5. 图例（至少两种出行方式时才绘制）
+  const legendItems: Array<{ label: string; color: string; dash?: boolean }> = [];
+  if (legs.some((leg) => leg.mode === "walk" || (leg.accessPolyline?.length ?? 0) > 0)) {
+    legendItems.push({ label: "步行", color: C.walk, dash: true });
+  }
+  if (legs.some((leg) => leg.mode === "driving")) {
+    legendItems.push({ label: "驾车", color: C.drive });
+  }
+  if (legs.some((leg) => leg.mode === "transit" || leg.mode === "bicycling")) {
+    legendItems.push({ label: "公共交通", color: C.transit });
+  }
+
+  if (legendItems.length >= 2) {
+    const widths = legendItems.map((item) => 54 + textWidth(item.label, 12) + 16);
+    const total = widths.reduce((sum, value) => sum + value, 0) + 12;
     const legendY = size.height - 78;
     parts.push(
-      `<rect x="20" y="${legendY}" width="252" height="30" rx="8" fill="#FFFFFFF2" stroke="${C.border}"/>`,
-      `<line x1="34" y1="${legendY + 15}" x2="70" y2="${legendY + 15}" stroke="${C.transit}" stroke-width="7" stroke-linecap="round"/>`,
-      `<text x="78" y="${legendY + 20}" font-size="12" fill="${C.ink}">公共交通</text>`,
-      `<line x1="150" y1="${legendY + 15}" x2="186" y2="${legendY + 15}" stroke="${C.walk}" stroke-width="5" stroke-dasharray="9 6" stroke-linecap="round"/>`,
-      `<text x="194" y="${legendY + 20}" font-size="12" fill="${C.ink}">步行</text>`,
+      `<rect x="20" y="${legendY}" width="${total.toFixed(1)}" height="30" rx="8" fill="#FFFFFFF2" stroke="${C.border}"/>`,
     );
+    let cursorX = 34;
+    legendItems.forEach((item, index) => {
+      parts.push(
+        `<line x1="${cursorX}" y1="${legendY + 15}" x2="${cursorX + 36}" y2="${legendY + 15}" stroke="${item.color}" stroke-width="${item.dash ? 5 : 7}" ${
+          item.dash ? 'stroke-dasharray="9 6"' : ""
+        } stroke-linecap="round"/>`,
+        `<text x="${cursorX + 44}" y="${legendY + 20}" font-size="12" fill="${C.ink}">${item.label}</text>`,
+      );
+      cursorX += widths[index] ?? 0;
+    });
   }
 
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${size.width}" height="${size.height}" viewBox="0 0 ${size.width} ${size.height}" font-family="${FONT}">${parts.join("")}</svg>`;

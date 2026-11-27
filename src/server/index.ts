@@ -144,6 +144,59 @@ export function createWebApp(options: { config: AppConfig }): WebApp {
     }
   });
 
+  /** 相邻停靠点的真实路线，前端据此在地图上画步行/驾车折线 */
+  app.get(
+    "/api/sessions/:id/plans/:planId/legs",
+    async (req: Request, res: Response, next: NextFunction) => {
+      const sessionId = routeParam(req, "id");
+      const planId = routeParam(req, "planId");
+      const session = sessionId ? manager.get(sessionId) : undefined;
+      if (!session) {
+        res.status(404).json({ error: "会话不存在或已过期，请刷新页面" });
+        return;
+      }
+      if (!planId || !session.travel.tripStore.get(planId)) {
+        res.status(404).json({ error: "方案不存在" });
+        return;
+      }
+      try {
+        res.json(await session.planLegs(planId));
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  /** 一键下载：行程图（每天一张 PNG）+ 行程单（Markdown/JSON）压缩包 */
+  app.get(
+    "/api/sessions/:id/plans/:planId/export",
+    async (req: Request, res: Response, next: NextFunction) => {
+      const sessionId = routeParam(req, "id");
+      const planId = routeParam(req, "planId");
+      const session = sessionId ? manager.get(sessionId) : undefined;
+      if (!session) {
+        res.status(404).json({ error: "会话不存在或已过期，请刷新页面" });
+        return;
+      }
+      if (!planId || !session.travel.tripStore.get(planId)) {
+        res.status(404).json({ error: "方案不存在" });
+        return;
+      }
+      try {
+        const archive = await session.exportPlan(planId);
+        res.setHeader("Content-Type", "application/zip");
+        res.setHeader(
+          "Content-Disposition",
+          `attachment; filename*=UTF-8''${encodeURIComponent(archive.filename)}`,
+        );
+        res.setHeader("Content-Length", String(archive.buffer.length));
+        res.end(archive.buffer);
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
   app.get("/api/sessions/:id/places", async (req: Request, res: Response, next: NextFunction) => {
     const sessionId = routeParam(req, "id");
     const session = sessionId ? manager.get(sessionId) : undefined;

@@ -40,6 +40,7 @@ const state = {
   ready: Promise.resolve(),
   markReady: null,
   editingPlanId: null,
+  draftPlan: null,
   saveTimer: null,
   ignorePlanRenderUntil: 0,
   lastCity: localStorage.getItem("travel.lastCity") || "",
@@ -47,6 +48,9 @@ const state = {
   markerEls: new Map(),
   mapObserver: null,
   mapResizeBound: false,
+  legsCache: new Map(),
+  legsLoading: new Set(),
+  fittedKey: null,
 };
 
 const welcomeHTML = els.log.innerHTML;
@@ -387,6 +391,11 @@ function bindEvents() {
   });
 
   els.planBody.addEventListener("click", (event) => {
+    const exportBtn = event.target.closest("[data-export]");
+    if (exportBtn) {
+      void downloadPlan(exportBtn.dataset.export);
+      return;
+    }
     const adopt = event.target.closest("[data-adopt]");
     if (adopt) {
       adoptPlan(adopt.dataset.adopt);
@@ -398,6 +407,7 @@ function bindEvents() {
       if (plan) send(buildRefineMessage(plan));
       return;
     }
+    if (event.target.closest("input, label, button, textarea")) return;
     const stop = event.target.closest(".stop");
     if (stop) focusStop(stop.dataset.stopId);
   });
@@ -449,6 +459,8 @@ function getActivePlan() {
 function selectPlan(planId, notifyServer) {
   state.activePlanId = planId;
   state.selectedStopId = null;
+  state.editingPlanId = null;
+  state.draftPlan = null;
   renderPlans();
   renderMap();
   if (notifyServer && state.sessionId) {
@@ -466,6 +478,61 @@ async function adoptPlan(planId) {
     showToast("采纳状态未能同步到服务端");
   }
   renderPlans();
+}
+
+/** 一键下载：当天路线图 PNG + 行程方案 Markdown/JSON 压缩包 */
+async function downloadPlan(planId) {
+  if (!state.sessionId) return;
+  const plan = state.plans.find((item) => item.id === planId);
+  const button = els.planBody.querySelector(`[data-export="${cssEscape(planId)}"]`);
+  const label = button?.textContent;
+  if (button) {
+    button.disabled = true;
+    button.textContent = "打包中…";
+  }
+  showToast("正在生成行程图和行程单…", 4000);
+
+  try {
+    const response = await fetch(`/api/sessions/${state.sessionId}/plans/${planId}/export`);
+    if (!response.ok) {
+      const data = await response.json().catch(() => null);
+      throw new Error(data?.error || `下载失败（${response.status}）`);
+    }
+    const blob = await response.blob();
+    const filename =
+      parseFilename(response.headers.get("Content-Disposition")) ||
+      `行迹-${plan?.title ?? "行程"}.zip`;
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = filename;
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1500);
+    showToast("压缩包已开始下载");
+  } catch (error) {
+    showToast(error.message || "下载失败", 5000);
+  } finally {
+    if (button) {
+      button.disabled = false;
+      button.textContent = label || "下载";
+    }
+  }
+}
+
+function parseFilename(header) {
+  if (!header) return null;
+  const star = /filename\*=UTF-8''([^;]+)/i.exec(header);
+  if (star?.[1]) {
+    try {
+      return decodeURIComponent(star[1]);
+    } catch {
+      return null;
+    }
+  }
+  const plain = /filename="?([^";]+)"?/i.exec(header);
+  return plain?.[1] ?? null;
 }
 
 function renderPlans() {
@@ -488,109 +555,183 @@ function renderPlans() {
 
   els.planBody.innerHTML = "";
   if (!plan) {
+    state.editingPlanId = null;
+    state.draftPlan = null;
     const empty = el("div", "empty");
     empty.append(
       el("p", null, "还没有结构化方案。"),
-      el("p", null, "在左边描述需求，Agent 会用 trip_save_plan 把行程写到这里；要求「给我两套方案」时会出现多个标签页。"),
+      el("p", null, "在左边描述需求，Agent 会把行程写到这里；要求「给我两套方案」时会出现多个标签页。"),
     );
     els.planBody.append(empty);
     return;
   }
 
-  const root = el("div", "plan");
-  if (state.adoptedPlanId === plan.id) root.classList.add("is-adopted");
+  const editing = state.editingPlanId === plan.id && state.draftPlan !== null;
+  const view = editing ? state.draftPlan : plan;
+  const root = el("div", `plan${state.adoptedPlanId === plan.id ? " is-adopted" : ""}`);
 
-  const head = el("div", "plan-head");
-  const headLeft = el("div");
-  headLeft.append(el("h4", "plan-title", plan.title));
-  if (plan.summary) headLeft.append(el("p", "plan-summary", plan.summary));
-  const meta = el("div", "plan-meta");
-  meta.append(el("span", null, `${plan.days.length} 天`));
-  const totalStops = plan.days.reduce((sum, day) => sum + day.stops.length, 0);
-  meta.append(el("span", null, `${totalStops} 个地点`));
-
-  const budget = el("label", "budget-field");
-  budget.append(el("span", null, "总预算"));
-  const budgetInput = document.createElement("input");
-  budgetInput.type = "number";
-  budgetInput.min = "0";
-  budgetInput.step = "100";
-  budgetInput.className = "budget-input";
-  budgetInput.placeholder = "未设置";
-  budgetInput.value = plan.budgetYuan ?? "";
-  budgetInput.addEventListener("input", () => {
-    const raw = budgetInput.value.trim();
-    const value = raw === "" ? undefined : Math.round(Number(raw));
-    plan.budgetYuan = Number.isFinite(value) && value !== undefined ? Math.max(0, value) : undefined;
-    scheduleSave(plan);
+  root.append(renderPlanHead(plan, view, editing));
+  view.days.forEach((day, dayIndex) => {
+    root.append(renderDay(plan, view, day, dayIndex, editing));
   });
-  budget.append(budgetInput, el("span", null, "元"));
-  meta.append(budget);
-  headLeft.append(meta);
-
-  const headRight = el("div", "plan-head-right");
-  const saveBadge = el("span", "save-badge");
-  saveBadge.dataset.saveBadge = plan.id;
-  headRight.append(saveBadge);
-  const adopt = el(
-    "button",
-    `adopt-btn${state.adoptedPlanId === plan.id ? " is-adopted" : ""}`,
-    state.adoptedPlanId === plan.id ? "已采纳" : "采纳此方案",
-  );
-  adopt.type = "button";
-  adopt.dataset.adopt = plan.id;
-  headRight.append(adopt);
-  head.append(headLeft, headRight);
-  root.append(head);
-
-  plan.days.forEach((day, dayIndex) => {
-    root.append(renderDay(plan, day, dayIndex));
-  });
-
-  const foot = el("div", "plan-foot");
-  const includedCount = countIncluded(plan);
-  foot.append(el("span", null, `已纳入 ${includedCount} / ${totalStops} 个地点`));
-  const actions = el("div", "plan-foot-actions");
-  const refine = el("button", "refine-btn", "按我的选择调整");
-  refine.type = "button";
-  refine.dataset.refine = plan.id;
-  refine.disabled = state.busy;
-  actions.append(refine);
-  foot.append(actions);
-  root.append(foot);
-
+  root.append(renderPlanFoot(plan, view, editing));
   els.planBody.append(root);
 }
 
-function renderDay(plan, day, dayIndex) {
+function renderPlanHead(plan, view, editing) {
+  const head = el("div", "plan-head");
+  const left = el("div", "plan-head-main");
+
+  if (editing) {
+    const title = document.createElement("input");
+    title.type = "text";
+    title.className = "edit-title";
+    title.maxLength = 60;
+    title.value = view.title;
+    title.setAttribute("aria-label", "方案标题");
+    title.addEventListener("input", () => {
+      view.title = title.value;
+    });
+    left.append(title);
+
+    const summary = document.createElement("textarea");
+    summary.className = "edit-summary";
+    summary.rows = 2;
+    summary.maxLength = 240;
+    summary.placeholder = "一句话概括这版方案";
+    summary.value = view.summary ?? "";
+    summary.addEventListener("input", () => {
+      view.summary = summary.value.trim() || undefined;
+    });
+    left.append(summary);
+  } else {
+    left.append(el("h4", "plan-title", view.title));
+    if (view.summary) left.append(el("p", "plan-summary", view.summary));
+  }
+
+  const meta = el("div", "plan-meta");
+  meta.append(el("span", null, `${view.days.length} 天`));
+  const totalStops = view.days.reduce((sum, day) => sum + day.stops.length, 0);
+  meta.append(el("span", null, `${totalStops} 个地点`));
+
+  if (editing) {
+    const budget = el("label", "budget-field");
+    budget.append(el("span", null, "预算"));
+    const input = document.createElement("input");
+    input.type = "number";
+    input.min = "0";
+    input.step = "50";
+    input.className = "budget-input";
+    input.placeholder = "未设置";
+    input.value = view.budgetYuan ?? "";
+    input.addEventListener("input", () => {
+      if (input.value === "") {
+        view.budgetYuan = undefined;
+        return;
+      }
+      const value = Number(input.value);
+      view.budgetYuan = Number.isFinite(value) ? Math.max(0, Math.round(value)) : undefined;
+    });
+    budget.append(input, el("span", null, "元"));
+    meta.append(budget);
+  } else {
+    meta.append(
+      el("span", "budget-text", view.budgetYuan != null ? `预算 ¥${view.budgetYuan}` : "未设预算"),
+    );
+  }
+  left.append(meta);
+
+  const right = el("div", "plan-head-right");
+  const badge = el("span", "save-badge");
+  badge.dataset.saveBadge = plan.id;
+  right.append(badge);
+
+  if (editing) {
+    const cancel = el("button", "plan-btn", "取消");
+    cancel.type = "button";
+    cancel.addEventListener("click", cancelEdit);
+    const save = el("button", "plan-btn is-primary", "保存方案");
+    save.type = "button";
+    save.addEventListener("click", () => {
+      void saveDraft(plan);
+    });
+    right.append(cancel, save);
+  } else {
+    const download = el("button", "plan-btn", "下载");
+    download.type = "button";
+    download.dataset.export = plan.id;
+    download.title = "下载行程图和行程单压缩包";
+
+    const edit = el("button", "plan-btn", "编辑");
+    edit.type = "button";
+    edit.addEventListener("click", () => startEdit(plan));
+    const adopt = el(
+      "button",
+      `adopt-btn${state.adoptedPlanId === plan.id ? " is-adopted" : ""}`,
+      state.adoptedPlanId === plan.id ? "已采纳" : "采纳此方案",
+    );
+    adopt.type = "button";
+    adopt.dataset.adopt = plan.id;
+    right.append(download, edit, adopt);
+  }
+
+  head.append(left, right);
+  return head;
+}
+
+function renderDay(plan, view, day, dayIndex, editing) {
   const section = el("section", "day");
   const head = el("div", "day-head");
   head.append(el("span", "day-label", day.label));
   if (day.date) head.append(el("span", "day-date", day.date));
-
-  const add = el("button", "add-stop", "＋ 添加地点");
-  add.type = "button";
-  add.addEventListener("click", () => openPlaceSearch(plan, day, add));
-  head.append(add);
+  if (editing) {
+    const add = el("button", "add-stop", "＋ 添加地点");
+    add.type = "button";
+    add.addEventListener("click", () => openPlaceSearch(day, add));
+    head.append(add);
+  }
   section.append(head);
 
-  const list = el("ul", "stops stops-editable");
+  const list = el("ul", `stops${editing ? " stops-editable" : ""}`);
   day.stops.forEach((stop, stopIndex) => {
-    list.append(renderStopRow(plan, day, stop, stopIndex));
+    list.append(
+      editing
+        ? renderStopEditor(view, day, stop, stopIndex)
+        : renderStopReadonly(stop, stopIndex),
+    );
   });
   section.append(list);
   return section;
 }
 
-function renderStopRow(plan, day, stop, index) {
-  const item = el("li", "stop-row");
+function renderStopReadonly(stop, index) {
+  const item = el("li", "stop");
   item.dataset.stopId = stop.id;
   if (state.skipped.has(stop.id)) item.classList.add("is-skipped");
   if (state.selectedStopId === stop.id) item.classList.add("is-selected");
   item.addEventListener("click", (event) => {
-    if (event.target.closest("input, button, label")) return;
+    if (event.target.closest("input, label, button")) return;
     selectStop(stop.id);
   });
+
+  item.append(el("span", "stop-time", stop.time));
+  item.append(el("span", `stop-dot kind-${kindOf(stop.kind)}`, String(index + 1)));
+
+  const body = el("div", "stop-body");
+  body.append(el("p", "stop-name", stop.name));
+  if (stop.note) body.append(el("p", "stop-note", stop.note));
+  if (stop.stayMinutes) body.append(el("p", "stop-stay", `建议停留 ${stop.stayMinutes} 分钟`));
+  item.append(body);
+
+  item.append(renderIncludeCheck(stop));
+  return item;
+}
+
+function renderStopEditor(view, day, stop, index) {
+  const item = el("li", "stop-row");
+  item.dataset.stopId = stop.id;
+  if (state.skipped.has(stop.id)) item.classList.add("is-skipped");
+  if (state.selectedStopId === stop.id) item.classList.add("is-selected");
 
   const main = el("div", "stop-row-main");
   main.append(el("span", "stop-seq", String(index + 1)));
@@ -601,13 +742,7 @@ function renderStopRow(plan, day, stop, index) {
   time.value = stop.time;
   time.setAttribute("aria-label", "到达时间");
   time.addEventListener("change", () => {
-    if (!time.value) {
-      showToast("时间不能为空", 2500);
-      time.value = stop.time;
-      return;
-    }
-    stop.time = time.value;
-    scheduleSave(plan);
+    if (time.value) stop.time = time.value;
   });
 
   const name = document.createElement("input");
@@ -618,7 +753,6 @@ function renderStopRow(plan, day, stop, index) {
   name.setAttribute("aria-label", "地点名称");
   name.addEventListener("input", () => {
     stop.name = name.value;
-    scheduleSave(plan);
   });
 
   const stay = document.createElement("input");
@@ -635,21 +769,17 @@ function renderStopRow(plan, day, stop, index) {
       stay.value === "" || !Number.isFinite(value)
         ? undefined
         : Math.min(600, Math.max(1, Math.round(value)));
-    scheduleSave(plan);
   });
 
   const stayWrap = el("span", "stay-field");
   stayWrap.append(stay, el("span", "stay-unit", "分"));
 
   const actions = el("div", "stop-actions");
-  const up = miniBtn("↑", "上移", index === 0, () => moveStop(plan, day, index, -1));
-  const down = miniBtn("↓", "下移", index === day.stops.length - 1, () =>
-    moveStop(plan, day, index, 1),
+  actions.append(
+    miniBtn("↑", "上移", index === 0, () => moveStop(view, day, index, -1)),
+    miniBtn("↓", "下移", index === day.stops.length - 1, () => moveStop(view, day, index, 1)),
+    miniBtn("✕", "删除", false, () => removeStop(day, index)),
   );
-  const remove = miniBtn("✕", "删除", false, () => removeStop(plan, day, index));
-  remove.classList.add("is-danger");
-  actions.append(up, down, remove);
-
   main.append(time, name, stayWrap, actions);
 
   const sub = el("div", "stop-row-sub");
@@ -660,21 +790,49 @@ function renderStopRow(plan, day, stop, index) {
   note.placeholder = "备注：门票、预约、到达方式…";
   note.value = stop.note ?? "";
   note.addEventListener("input", () => {
-    const text = note.value.trim();
-    stop.note = text || undefined;
-    scheduleSave(plan);
+    stop.note = note.value.trim() || undefined;
   });
+  sub.append(note, renderIncludeCheck(stop));
 
+  item.append(main, sub);
+  return item;
+}
+
+function renderIncludeCheck(stop) {
   const check = el("label", "stop-check");
   const box = document.createElement("input");
   box.type = "checkbox";
   box.checked = !state.skipped.has(stop.id);
   box.dataset.stopId = stop.id;
   check.append(box, document.createTextNode("纳入"));
+  return check;
+}
 
-  sub.append(note, check);
-  item.append(main, sub);
-  return item;
+function renderPlanFoot(plan, view, editing) {
+  const totalStops = view.days.reduce((sum, day) => sum + day.stops.length, 0);
+  const foot = el("div", "plan-foot");
+  foot.append(
+    el(
+      "span",
+      null,
+      editing
+        ? `正在编辑 · 共 ${totalStops} 个地点`
+        : `已纳入 ${countIncluded(view)} / ${totalStops} 个地点`,
+    ),
+  );
+
+  if (editing) {
+    return foot;
+  }
+
+  const actions = el("div", "plan-foot-actions");
+  const refine = el("button", "refine-btn", "按我的选择调整");
+  refine.type = "button";
+  refine.dataset.refine = plan.id;
+  refine.disabled = state.busy;
+  actions.append(refine);
+  foot.append(actions);
+  return foot;
 }
 
 function miniBtn(text, label, disabled, onClick) {
@@ -687,29 +845,42 @@ function miniBtn(text, label, disabled, onClick) {
   return button;
 }
 
-function moveStop(plan, day, index, delta) {
+function startEdit(plan) {
+  state.editingPlanId = plan.id;
+  state.draftPlan =
+    typeof structuredClone === "function"
+      ? structuredClone(plan)
+      : JSON.parse(JSON.stringify(plan));
+  renderPlans();
+}
+
+function cancelEdit() {
+  state.editingPlanId = null;
+  state.draftPlan = null;
+  renderPlans();
+}
+
+function moveStop(view, day, index, delta) {
   const target = index + delta;
   if (target < 0 || target >= day.stops.length) return;
   const [item] = day.stops.splice(index, 1);
+  if (!item) return;
   day.stops.splice(target, 0, item);
   renderPlans();
-  renderMap();
-  scheduleSave(plan);
 }
 
-function removeStop(plan, day, index) {
+function removeStop(day, index) {
   if (day.stops.length <= 1) {
     showToast("每天至少保留一个地点", 2500);
     return;
   }
-  day.stops.splice(index, 1);
-  if (day.stops.every((stop) => stop.id !== state.selectedStopId)) state.selectedStopId = null;
+  const [removed] = day.stops.splice(index, 1);
+  if (removed) state.skipped.delete(removed.id);
+  if (removed && state.selectedStopId === removed.id) state.selectedStopId = null;
   renderPlans();
-  renderMap();
-  scheduleSave(plan);
 }
 
-function openPlaceSearch(plan, day, anchor) {
+function openPlaceSearch(day, anchor) {
   const host = anchor.parentElement;
   const existing = host.querySelector(".place-search");
   if (existing) {
@@ -761,7 +932,7 @@ function openPlaceSearch(plan, day, anchor) {
         option.append(el("strong", null, place.name));
         if (place.address) option.append(el("span", null, place.address));
         option.addEventListener("click", () => {
-          addStop(plan, day, place);
+          addStop(day, place);
           panel.remove();
         });
         results.append(option);
@@ -779,7 +950,7 @@ function openPlaceSearch(plan, day, anchor) {
   });
 }
 
-function addStop(plan, day, place) {
+function addStop(day, place) {
   const last = day.stops[day.stops.length - 1];
   const time = last ? addMinutes(last.time, 60) : "09:00";
   day.stops.push({
@@ -790,8 +961,6 @@ function addStop(plan, day, place) {
     kind: "sight",
   });
   renderPlans();
-  renderMap();
-  scheduleSave(plan);
   showToast(`已添加「${place.name}」，记得核对时间`, 2500);
 }
 
@@ -801,36 +970,32 @@ function addMinutes(hhmm, minutes) {
   return `${String(Math.floor(total / 60)).padStart(2, "0")}:${String(total % 60).padStart(2, "0")}`;
 }
 
-function scheduleSave(plan) {
-  state.editingPlanId = plan.id;
-  setSaveBadge(plan.id, "saving");
-  clearTimeout(state.saveTimer);
-  state.saveTimer = setTimeout(() => {
-    void savePlan(plan);
-  }, 700);
-}
-
-async function savePlan(plan) {
-  if (!state.sessionId) return;
-  const problem = validatePlan(plan);
+async function saveDraft(plan) {
+  const draft = state.draftPlan;
+  if (!draft || !state.sessionId) return;
+  const problem = validatePlan(draft);
   if (problem) {
     setSaveBadge(plan.id, "error");
     showToast(problem, 4000);
     return;
   }
 
+  setSaveBadge(plan.id, "saving");
   state.ignorePlanRenderUntil = Date.now() + 2500;
   try {
     const response = await fetch(`/api/sessions/${state.sessionId}/plans/${plan.id}`, {
       method: "PATCH",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify(payloadOf(plan)),
+      body: JSON.stringify(payloadOf(draft)),
     });
     const data = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(data.error || "保存失败");
-    Object.assign(plan, data.plan);
-    upsertPlan(plan);
-    setSaveBadge(plan.id, "saved");
+    state.editingPlanId = null;
+    state.draftPlan = null;
+    if (data.plan) upsertPlan(data.plan);
+    renderPlans();
+    renderMap();
+    showToast("方案已保存，Agent 会看到你改过的版本");
   } catch (error) {
     setSaveBadge(plan.id, "error");
     showToast(error.message || "保存失败", 5000);
@@ -951,18 +1116,18 @@ function findStop(plan, stopId) {
 async function loadMapEngine() {
   if (!state.config?.hasMap) {
     state.mapMode = "svg";
-    els.mapNote.textContent = "当前为坐标示意图 · 在 .env 配置 AMAP_JS_KEY 后可切换为可交互的高德地图";
+    els.mapNote.textContent = "";
     return;
   }
   try {
     await loadAmapScript(state.config.amapJsKey, state.config.amapJsSecurityCode);
     state.mapMode = "amap";
-    els.mapNote.textContent = "拖动可缩放 · 点击标记可定位到行程中的地点 · 连线为顺序示意";
+    els.mapNote.textContent = "";
   } catch (error) {
     console.warn("高德 JS API 加载失败：", error);
     state.mapMode = "svg";
-    els.mapNote.textContent = "高德地图加载失败，已切换为坐标示意图";
-    showToast("高德 JS 地图未能加载，使用示意图代替", 4000);
+    els.mapNote.textContent = "";
+    showToast("地图加载失败，已切换为示意图", 4000);
   }
 }
 
@@ -995,7 +1160,7 @@ function renderMap() {
   const plan = getActivePlan();
   if (!plan || plan.days.every((day) => day.stops.length === 0)) {
     showMapPlaceholder();
-    renderLegend([]);
+    renderLegend(null);
     return;
   }
   if (state.mapMode === "amap") {
@@ -1016,97 +1181,217 @@ function showMapPlaceholder() {
     </div>`;
   state.amapMap = null;
   state.mapHost = null;
+  state.fittedKey = null;
 }
 
 function renderLegend(plan) {
   els.mapLegend.innerHTML = "";
   if (!plan || plan.days.length === 0) return;
-  plan.days.forEach((day, index) => {
-    const item = el("span");
-    const dot = el("i");
-    dot.style.background = DAY_COLORS[index % DAY_COLORS.length];
-    item.append(dot, document.createTextNode(day.label));
-    els.mapLegend.append(item);
-  });
+
+  if (plan.days.length > 1) {
+    plan.days.forEach((day, index) => {
+      els.mapLegend.append(legendItem(DAY_COLORS[index % DAY_COLORS.length], day.label));
+    });
+    return;
+  }
+
+  els.mapLegend.append(
+    legendItem("#2f6f68", "步行"),
+    legendItem("#2f5f8a", "驾车 / 打车"),
+  );
+}
+
+function legendItem(color, text) {
+  const item = el("span");
+  const dot = el("i");
+  dot.style.background = color;
+  item.append(dot, document.createTextNode(text));
+  return item;
+}
+
+function dayColor(dayIndex) {
+  return DAY_COLORS[dayIndex % DAY_COLORS.length];
+}
+
+/** 地图上的名称只保留前 6 个字，完整名称放在 hover title 里 */
+function shortLabel(name) {
+  const text = String(name ?? "");
+  return text.length > 6 ? `${text.slice(0, 6)}…` : text;
 }
 
 function renderAmap(plan) {
   const AMap = window.AMap;
   if (!AMap) return;
+
   if (!document.getElementById("map") || state.mapHost !== "amap") {
-    els.mapStage.innerHTML = `
-      <div id="map"></div>
-      <div class="map-hint">拖拽 · 滚轮缩放 · 点击编号定位</div>`;
+    els.mapStage.innerHTML = '<div id="map"></div>';
     state.mapHost = "amap";
+    state.fittedKey = null;
     state.amapMap = new AMap.Map("map", {
       viewMode: "2D",
       zoom: 13,
-      mapStyle: "amap://styles/whitesmoke",
+      zooms: [10, 18],
+      mapStyle: "amap://styles/normal",
+      // 关键：只留背景和道路，去掉 point（POI）与 building（楼宇名），避免无关商家干扰
+      features: ["bg", "road"],
       dragEnable: true,
       zoomEnable: true,
       scrollWheel: true,
       doubleClickZoom: true,
+      showLabel: true,
     });
     state.amapMap.addControl(new AMap.Scale());
-    state.amapMap.addControl(new AMap.ToolBar({ position: { right: "12px", bottom: "44px" } }));
+    // 某些版本里创建参数不生效，再显式设一次：去掉 point / building 就只剩道路
+    state.amapMap.setFeatures?.(["bg", "road"]);
     if (!state.mapResizeBound) {
       state.mapResizeBound = true;
       window.addEventListener("resize", () => state.amapMap?.resize());
     }
   }
+
   const map = state.amapMap;
   map.clearMap();
   state.markerEls = new Map();
 
   const markers = [];
-  const overlays = [];
   let seq = 0;
 
   plan.days.forEach((day, dayIndex) => {
-    const color = DAY_COLORS[dayIndex % DAY_COLORS.length];
-    const path = [];
     for (const stop of day.stops) {
       seq += 1;
-      path.push([stop.location.lng, stop.location.lat]);
-
+      const wrap = document.createElement("div");
+      wrap.className = "map-pin-wrap";
       const pin = document.createElement("div");
       pin.className = `pin${state.skipped.has(stop.id) ? " is-skipped" : ""}${
         state.selectedStopId === stop.id ? " is-active" : ""
       }`;
-      pin.style.background = color;
+      pin.style.background = dayColor(dayIndex);
       pin.textContent = String(seq);
-      pin.dataset.stopId = stop.id;
+      wrap.append(pin, el("span", "pin-name", shortLabel(stop.name)));
+      wrap.title = stop.name;
       state.markerEls.set(stop.id, pin);
 
       const marker = new AMap.Marker({
         position: [stop.location.lng, stop.location.lat],
-        offset: new AMap.Pixel(-13, -13),
-        content: pin,
+        anchor: "center",
+        content: wrap,
         title: `${seq}. ${stop.name}`,
         zIndex: 100 + seq,
       });
       marker.on("click", () => selectStop(stop.id));
       markers.push(marker);
     }
-    if (path.length > 1) {
+  });
+
+  map.add(markers);
+
+  const key = `${plan.id}:${plan.revision}`;
+  for (const cachedKey of [...state.legsCache.keys()]) {
+    if (cachedKey.startsWith(`${plan.id}:`) && cachedKey !== key) state.legsCache.delete(cachedKey);
+  }
+  const cached = state.legsCache.get(key);
+  if (cached) {
+    drawLegs(map, cached);
+    els.mapNote.textContent = "";
+  } else if (!state.legsLoading.has(key)) {
+    state.legsLoading.add(key);
+    els.mapNote.textContent = "正在生成路线…";
+    fetchJson(`/api/sessions/${state.sessionId}/plans/${plan.id}/legs`)
+      .then((data) => {
+        state.legsCache.set(key, data);
+        const current = getActivePlan();
+        if (current && current.id === plan.id && current.revision === plan.revision) {
+          renderAmap(current);
+        }
+      })
+      .catch(() => {
+        els.mapNote.textContent = "路线生成失败";
+      })
+      .finally(() => state.legsLoading.delete(key));
+  }
+
+  if (markers.length && state.fittedKey !== key) {
+    map.setFitView(markers, false, [70, 70, 70, 70], 16);
+    state.fittedKey = key;
+  }
+  renderLegend(plan);
+}
+
+/** 把腿数据画成折线，并在每段中点标「步行 1.3 公里 · 18 分钟」 */
+function drawLegs(map, data) {
+  const AMap = window.AMap;
+  const overlays = [];
+
+  for (const day of data.days) {
+    day.legs.forEach((leg) => {
+      const path = parsePolyline(leg.polyline);
+      if (path.length < 2) return;
+
+      const walking = leg.mode === "walking";
       overlays.push(
         new AMap.Polyline({
           path,
-          strokeColor: color,
-          strokeWeight: 5,
-          strokeOpacity: 0.85,
+          strokeColor: walking ? "#2f6f68" : "#2f5f8a",
+          strokeWeight: 6,
+          strokeOpacity: 0.9,
+          strokeStyle: walking ? "dashed" : "solid",
           lineJoin: "round",
+          lineCap: "round",
           showDir: true,
+          zIndex: 60,
         }),
       );
-    }
-  });
 
-  map.add([...overlays, ...markers]);
-  if (markers.length) {
-    map.setFitView(markers, false, [60, 60, 60, 60], 16);
+      const mid = path[Math.floor(path.length * 0.4)];
+      const parts = [walking ? "步行" : "驾车"];
+      if (leg.distanceMeters >= 600) parts.push(formatDistance(leg.distanceMeters));
+      if (leg.durationSeconds > 0) parts.push(formatDuration(leg.durationSeconds));
+      overlays.push(
+        new AMap.Text({
+          text: parts.join(" "),
+          position: mid,
+          anchor: "center",
+          offset: new AMap.Pixel(0, -14),
+          zIndex: 80,
+          style: {
+            "background-color": "rgba(255, 253, 248, 0.96)",
+            border: "1px solid #ddd2bf",
+            "border-radius": "999px",
+            padding: "3px 9px",
+            "font-size": "11px",
+            color: "#4a443c",
+            "box-shadow": "0 2px 8px rgba(60, 44, 28, 0.16)",
+            "white-space": "nowrap",
+          },
+        }),
+      );
+    });
   }
-  renderLegend(plan);
+
+  if (overlays.length) map.add(overlays);
+}
+
+function parsePolyline(raw) {
+  const points = [];
+  for (const chunk of String(raw ?? "").split(";")) {
+    const [lngText, latText] = chunk.split(",");
+    const lng = Number(lngText);
+    const lat = Number(latText);
+    if (Number.isFinite(lng) && Number.isFinite(lat)) points.push([lng, lat]);
+  }
+  return points;
+}
+
+function formatDistance(meters) {
+  return meters >= 1000 ? `${(meters / 1000).toFixed(1)} 公里` : `${Math.round(meters)} 米`;
+}
+
+function formatDuration(seconds) {
+  const minutes = Math.max(1, Math.round(seconds / 60));
+  if (minutes < 60) return `${minutes} 分钟`;
+  const hours = Math.floor(minutes / 60);
+  const rest = minutes % 60;
+  return rest ? `${hours} 小时 ${rest} 分钟` : `${hours} 小时`;
 }
 
 function renderSvgMap(plan) {
