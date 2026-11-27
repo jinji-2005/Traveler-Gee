@@ -1,11 +1,11 @@
 import JSZip from "jszip";
-import type { AmapClient } from "../amap/client.js";
-import { renderRouteMap, type MapLeg, type MapStop } from "../render/route-map.js";
+import type { MapProvider } from "../providers/types.js";
+import { renderRouteMap, type MapStop } from "../render/route-map.js";
 import { fitViewport } from "../render/projection.js";
 import type { TripPlan, TripTransportMode } from "../trip/types.js";
 import { formatDistance, formatDuration } from "../utils/format.js";
-import { parsePolyline } from "../utils/geo.js";
-import type { LegSegment, PlanLeg, PlanLegsResponse } from "../trip/legs.js";
+import { toMapLegs } from "../render/plan-legs.js";
+import type { LegSegment, PlanLeg, PlanLegsResponse } from "../trip/routes.js";
 
 export interface PlanArchive {
   buffer: Buffer;
@@ -21,7 +21,7 @@ export interface PlanArchive {
 export async function buildPlanArchive(input: {
   plan: TripPlan;
   legs: PlanLegsResponse;
-  amap: AmapClient;
+  amap: MapProvider;
 }): Promise<PlanArchive> {
   const { plan, legs, amap } = input;
   const warnings: string[] = [];
@@ -58,7 +58,7 @@ export async function buildPlanArchive(input: {
 }
 
 async function renderDayMap(
-  amap: AmapClient,
+  amap: MapProvider,
   plan: TripPlan,
   day: TripPlan["days"][number],
   dayLegs: PlanLeg[],
@@ -69,14 +69,7 @@ async function renderDayMap(
     location: stop.location,
   }));
 
-  const mapLegs: MapLeg[] = [];
-  day.stops.forEach((stop, index) => {
-    const next = day.stops[index + 1];
-    if (!next) return;
-    const leg = dayLegs.find((item) => item.fromStopId === stop.id && item.toStopId === next.id);
-    if (!leg || !leg.polyline) return;
-    mapLegs.push(toMapLeg(leg, index));
-  });
+  const mapLegs = toMapLegs(day, dayLegs);
 
   const points = [
     ...day.stops.map((stop) => stop.location),
@@ -119,43 +112,6 @@ function describeRide(segment: LegSegment): string {
     : "下车站";
   const count = segment.stopCount ? `，${segment.stopCount} 站` : "";
   return `${segment.lineName}：${board} → ${alight}${count}`;
-}
-
-/** 把带分段的路线压成静态图渲染器的一条腿：首尾步行画成接驳虚线，中间合成主段 */
-function toMapLeg(leg: PlanLeg, index: number): MapLeg {
-  const base = {
-    from: index,
-    to: index + 1,
-    distanceMeters: leg.distanceMeters,
-    durationSeconds: leg.durationSeconds,
-  };
-  const rides = leg.segments.filter((segment) => segment.mode !== "walk");
-  const isPublic = rides.some((segment) => ["subway", "bus", "railway"].includes(segment.mode));
-  if (!isPublic) {
-    const mode = leg.mode === "walking" ? "walk" : leg.mode === "bicycling" ? "bicycling" : "driving";
-    return { ...base, mode, polyline: parsePolyline(leg.polyline) };
-  }
-
-  const first = leg.segments[0];
-  const last = leg.segments[leg.segments.length - 1];
-  const access = first?.mode === "walk" ? first : undefined;
-  const egress = last?.mode === "walk" && last !== first ? last : undefined;
-  const core = leg.segments.filter((segment) => segment !== access && segment !== egress);
-  const firstRide = rides[0];
-  const lastRide = rides[rides.length - 1];
-  return {
-    ...base,
-    mode: "transit",
-    polyline: parsePolyline(core.map((segment) => segment.polyline).join(";")),
-    accessPolyline: access ? parsePolyline(access.polyline) : undefined,
-    egressPolyline: egress ? parsePolyline(egress.polyline) : undefined,
-    line: [...new Set(rides.map((segment) => segment.lineName).filter(Boolean))].join(" → ") || undefined,
-    boardStation: firstRide?.fromStop,
-    alightStation: lastRide?.toStop,
-    boardExit: firstRide?.entrance,
-    alightExit: lastRide?.exit,
-    fareYuan: leg.costYuan,
-  };
 }
 
 /** 生成给人看的 Markdown 行程单 */

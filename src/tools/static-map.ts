@@ -2,13 +2,13 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join, relative } from "node:path";
 import { defineTool } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import type { AmapClient } from "../amap/client.js";
+import type { MapProvider } from "../providers/types.js";
 import { parseLngLat } from "../amap/normalize.js";
 import type { LngLat } from "../amap/types.js";
 import { jsonResult } from "./result.js";
 
 export interface StaticMapToolDeps {
-  amap: AmapClient;
+  amap: MapProvider;
   dataDir: string;
   projectRoot: string;
 }
@@ -40,7 +40,7 @@ export function createStaticMapTool(deps: StaticMapToolDeps) {
         }),
       ),
     }),
-    async execute(_toolCallId, params) {
+    async execute(_toolCallId, params, signal) {
       const markers = (params.markers ?? []).slice(0, 10).map((marker, index) => {
         const location = parseLngLat(marker.location);
         if (!location) {
@@ -77,6 +77,7 @@ export function createStaticMapTool(deps: StaticMapToolDeps) {
 
       await mkdir(deps.dataDir, { recursive: true });
       const absolutePath = join(deps.dataDir, `map-${Date.now()}.png`);
+      signal?.throwIfAborted();
       await writeFile(absolutePath, buffer);
 
       return jsonResult({

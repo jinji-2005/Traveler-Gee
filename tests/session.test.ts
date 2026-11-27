@@ -15,6 +15,10 @@ const EXPECTED_TOOLS = [
   "amap_search_poi",
   "amap_static_map",
   "amap_weather",
+  "hotel_search",
+  "hotel_select",
+  "trip_inspect_plan",
+  "trip_record_requirements",
   "trip_render_map",
   "trip_save_plan",
 ];
@@ -41,6 +45,18 @@ test("会话装配出完整的工具集", async () => {
     assert.equal(travel.tools.length, EXPECTED_TOOLS.length);
     assert.deepEqual(travel.session.getActiveToolNames().sort(), EXPECTED_TOOLS);
     assert.match(travel.session.systemPrompt, /行迹/);
+    const first = travel.tripStore.save({ title: "甲", days: [] });
+    const second = travel.tripStore.save({ title: "乙", days: [] });
+    travel.tripStore.update(second.id, { title: "乙已编辑" });
+    travel.tripStore.select(second.id);
+    let context = "";
+    travel.session.sendCustomMessage = async (message) => { context = String(message.content); };
+    travel.session.prompt = async () => {
+      assert.ok(!context.includes(first.id) && !context.includes(second.id));
+      assert.match(context, /"title":"甲","selected":false/);
+      assert.match(context, /"title":"乙已编辑","selected":true/);
+    };
+    await travel.prompt("调整当前方案");
   } finally {
     travel.dispose();
   }

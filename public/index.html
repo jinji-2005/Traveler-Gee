@@ -77,6 +77,11 @@
                   <path d="M4 12l15-7-4.5 16L11 14l-7-2z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" />
                 </svg>
               </button>
+              <button class="send-btn" id="stop-turn" type="button" aria-label="停止生成" title="停止生成" hidden>
+                <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+                  <rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" />
+                </svg>
+              </button>
             </div>
           </form>
         </div>
@@ -107,6 +112,7 @@
             <span class="plan-count" id="plan-count"></span>
           </div>
           <div class="tabs" id="tabs" role="tablist" aria-label="方案列表"></div>
+          <div class="plan-proposal" id="plan-proposal" aria-live="polite" hidden></div>
           <div class="plan-body" id="plan-body">
             <div class="empty">
               <p>还没有结构化方案。</p>

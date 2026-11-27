@@ -1,9 +1,9 @@
 import { defineTool } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import type { AmapClient } from "../amap/client.js";
+import type { WeatherProvider } from "../providers/types.js";
 import { jsonResult } from "./result.js";
 
-export function createWeatherTool(amap: AmapClient) {
+export function createWeatherTool(amap: WeatherProvider) {
   return defineTool({
     name: "amap_weather",
     label: "天气预报",

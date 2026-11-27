@@ -1,4 +1,5 @@
-import type { AmapClient } from "../amap/client.js";
+import type { TravelProviders } from "../providers/types.js";
+import type { LegSegment, LegSegmentMode, PlanDayLegs, PlanLeg, PlanLegsResponse } from "./routes.js";
 import { findMetroHubNear, shortStationName, type MetroHub } from "../amap/metro.js";
 import type { LngLat, RoutePlan, TransitLeg } from "../amap/types.js";
 import { distanceMeters } from "../utils/geo.js";
@@ -17,63 +18,10 @@ const DROP_OFF_RATIOS = [0.2, 0.35];
 const DROP_OFF_MIN_METERS = 120;
 const DROP_OFF_MAX_METERS = 900;
 
-/** 地图上一种颜色对应的一小段：接驳步行、某条地铁线、打车全程等 */
-export type LegSegmentMode = "walk" | "bicycle" | "subway" | "bus" | "railway" | "taxi" | "driving";
+/** 路线查询和地铁接驳所需的数据能力。 */
+export type LegProvider = Pick<TravelProviders, "planRoute" | "regeocode" | "searchAround" | "searchText">;
 
-/** 一段路里的一个分段 */
-export interface LegSegment {
-  mode: LegSegmentMode;
-  /** "lng,lat;lng,lat"；铁路缺折线时为起终站直线 */
-  polyline: string;
-  distanceMeters?: number;
-  durationSeconds?: number;
-  /** 如「地铁2号线」「71路」「G7311」 */
-  lineName?: string;
-  fromStop?: string;
-  toStop?: string;
-  stopCount?: number;
-  /** 进站口 / 出站口，如「3号口」，仅地铁段 */
-  entrance?: string;
-  exit?: string;
-  entranceLocation?: LngLat;
-  exitLocation?: LngLat;
-}
-
-/** 相邻两个停靠点之间的一段真实路线 */
-export interface PlanLeg {
-  fromStopId: string;
-  toStopId: string;
-  /** 实际画出来的交通方式 */
-  mode: TripTransportMode;
-  /** true 表示方案没写 arriveBy，按距离推断 */
-  inferred: boolean;
-  distanceMeters: number;
-  durationSeconds: number;
-  /** 票价或打车预估（元） */
-  costYuan?: number;
-  /** 整段合并后的折线；为空表示这次没算出来 */
-  polyline: string;
-  segments: LegSegment[];
-  /** 降级说明，如「附近没有地铁，已按公交规划」 */
-  note?: string;
-  error?: string;
-}
-
-export interface PlanDayLegs {
-  label: string;
-  date?: string;
-  legs: PlanLeg[];
-}
-
-/** 前端画地图用的整份路线数据 */
-export interface PlanLegsResponse {
-  planId: string;
-  revision: number;
-  days: PlanDayLegs[];
-  /** 路段数超过上限时只返回前 MAX_LEGS 段 */
-  truncated: boolean;
-}
-
+type RouteStop = Pick<TripStop, "id" | "location" | "arriveBy">;
 type PathTransportMode = "walking" | "bicycling" | "taxi" | "driving";
 
 const PATH_SEGMENT_MODES: Record<PathTransportMode, LegSegmentMode> = {
@@ -91,8 +39,10 @@ type LegResult = Omit<PlanLeg, "fromStopId" | "toStopId" | "inferred" | "mode"> 
  * 按方案里每一站的 arriveBy 规划整份行程的路段。
  * 地铁站查询按停靠点缓存：同一个点既是上一段终点又是下一段起点，只查一次。
  */
-export async function planTripLegs(amap: AmapClient, plan: TripPlan): Promise<PlanLegsResponse> {
-  const planner = new LegPlanner(amap, plan.city);
+export async function planTripLegs(
+  amap: LegProvider, plan: TripPlan, checkActive: () => void = () => {},
+): Promise<PlanLegsResponse> {
+  const planner = new LegPlanner(amap, plan.city ?? plan.citycode, plan.transportMode);
   let remaining = MAX_LEGS;
   let truncated = false;
   const days: PlanDayLegs[] = [];
@@ -108,12 +58,38 @@ export async function planTripLegs(amap: AmapClient, plan: TripPlan): Promise<Pl
       const to = day.stops[index + 1];
       if (!from || !to) continue;
       remaining -= 1;
+      checkActive();
       legs.push(await planner.plan(from, to));
     }
     days.push({ label: day.label, date: day.date, legs });
     if (truncated) break;
   }
 
+  if (plan.hotel) {
+    const origin = { id: `hotel:${plan.hotel.id}`, location: plan.hotel.location };
+    for (const [index, entry] of days.entries()) {
+      const stops = plan.days[index]?.stops ?? [];
+      const first = stops[0];
+      const last = stops.at(-1);
+      const links: PlanDayLegs["hotelAccess"] = {};
+      if (first && first.kind !== "hotel") {
+        if (remaining > 0) {
+          remaining -= 1;
+          checkActive();
+          links.departure = await planner.plan(origin, first, false);
+        } else truncated = true;
+      }
+      if (last && last.kind !== "hotel") {
+        if (remaining > 0) {
+          remaining -= 1;
+          checkActive();
+          links.return = await planner.plan(last, origin, false);
+        } else truncated = true;
+      }
+      entry.hotelAccess = links;
+    }
+  }
+  checkActive();
   return { planId: plan.id, revision: plan.revision, days, truncated };
 }
 
@@ -143,24 +119,26 @@ class LegPlanner {
   private readonly cityCodes = new Map<string, Promise<string | undefined>>();
 
   constructor(
-    private readonly amap: AmapClient,
+    private readonly amap: LegProvider,
     private readonly planCity: string | undefined,
+    private readonly defaultMode: TripPlan["transportMode"],
   ) {}
 
-  async plan(from: TripStop, to: TripStop): Promise<PlanLeg> {
+  async plan(from: RouteStop, to: RouteStop, useArrivalMode = true): Promise<PlanLeg> {
     const straight = distanceMeters(from.location, to.location);
-    const inferred = !to.arriveBy;
-    const mode = to.arriveBy ?? inferTransportMode(straight, Boolean(this.planCity));
+    const arrivalMode = useArrivalMode ? to.arriveBy : undefined;
+    const inferred = !arrivalMode && !this.defaultMode;
+    const mode = arrivalMode ?? this.defaultMode ?? inferTransportMode(straight, Boolean(this.planCity));
     const ids = { fromStopId: from.id, toStopId: to.id, inferred };
 
     try {
-      const result = await this.route(mode, from, to);
-      if (result) return { ...ids, ...result };
-      return { ...ids, ...emptyLeg(mode, straight), error: "高德未返回可行路线" };
+      const result = mode === "transit" ? await this.fallbackTransit(from, to) : await this.route(mode, from, to);
+      if (result) return { ...ids, ...result, status: result.durationSeconds > 0 ? "verified" : "unknown" };
+      return { ...ids, ...emptyLeg(mode === "transit" ? "bus" : mode, straight), error: "高德未返回可行路线" };
     } catch (error) {
       return {
         ...ids,
-        ...emptyLeg(mode, straight),
+        ...emptyLeg(mode === "transit" ? "bus" : mode, straight),
         error: error instanceof Error ? error.message : "路线计算失败",
       };
     }
@@ -168,8 +146,8 @@ class LegPlanner {
 
   private async route(
     mode: TripTransportMode,
-    from: TripStop,
-    to: TripStop,
+    from: RouteStop,
+    to: RouteStop,
   ): Promise<LegResult | undefined> {
     switch (mode) {
       case "walking":
@@ -191,8 +169,8 @@ class LegPlanner {
 
   private async pathLeg(
     mode: PathTransportMode,
-    from: TripStop,
-    to: TripStop,
+    from: RouteStop,
+    to: RouteStop,
   ): Promise<LegResult | undefined> {
     const straight = distanceMeters(from.location, to.location);
     const route = await this.amap.planRoute({
@@ -203,7 +181,7 @@ class LegPlanner {
     if (!route || !route.polyline) return undefined;
 
     // 外滩这类步行区里的终点，高德会把车导到几公里外再沿绿道绕回来，先试着就近下车
-    const detour = isDetourRoute(route.distanceMeters, straight);
+    const detour = (mode === "taxi" || mode === "driving") && isDetourRoute(route.distanceMeters, straight);
     if (detour) {
       const dropOff = await this.dropOffLeg(mode, from, to, straight, route);
       if (dropOff) return dropOff;
@@ -234,8 +212,8 @@ class LegPlanner {
    */
   private async dropOffLeg(
     mode: PathTransportMode,
-    from: TripStop,
-    to: TripStop,
+    from: RouteStop,
+    to: RouteStop,
     straight: number,
     original: RoutePlan,
   ): Promise<LegResult | undefined> {
@@ -293,7 +271,7 @@ class LegPlanner {
    * 地铁：先找两端最近的地铁站和离停靠点最近的出入口，再规划站到站，
    * 最后把两端接驳步行拼上——直接点到点规划，高德常给出绕远的公交方案。
    */
-  private async subwayLeg(from: TripStop, to: TripStop): Promise<LegResult | undefined> {
+  private async subwayLeg(from: RouteStop, to: RouteStop): Promise<LegResult | undefined> {
     const city = await this.cityFor(from);
     if (!city) return undefined;
     const [originHub, destHub] = await Promise.all([this.hubNear(from), this.hubNear(to)]);
@@ -346,8 +324,8 @@ class LegPlanner {
 
   /** 点到点公交；指定坐公交时让高德避开地铁，地铁找不到合适方案时也走这里 */
   private async fallbackTransit(
-    from: TripStop,
-    to: TripStop,
+    from: RouteStop,
+    to: RouteStop,
     note?: string,
     avoidSubway = false,
   ): Promise<LegResult | undefined> {
@@ -367,7 +345,7 @@ class LegPlanner {
   }
 
   /** 高铁/火车：跨城时终点城市单独反查 citycode */
-  private async railwayLeg(from: TripStop, to: TripStop): Promise<LegResult | undefined> {
+  private async railwayLeg(from: RouteStop, to: RouteStop): Promise<LegResult | undefined> {
     const [city, cityd] = await Promise.all([this.cityFor(from), this.cityFor(to, false)]);
     if (city && cityd) {
       const route = await this.amap.planRoute({
@@ -393,7 +371,7 @@ class LegPlanner {
   }
 
   /** 默认用方案的 city；没有或跨城时按坐标反查 */
-  private cityFor(stop: TripStop, preferPlanCity = true): Promise<string | undefined> {
+  private cityFor(stop: RouteStop, preferPlanCity = true): Promise<string | undefined> {
     if (preferPlanCity && this.planCity) return Promise.resolve(this.planCity);
     const key = formatPoint(stop.location);
     let task = this.cityCodes.get(key);
@@ -404,7 +382,7 @@ class LegPlanner {
     return task;
   }
 
-  private hubNear(stop: TripStop): Promise<MetroHub | undefined> {
+  private hubNear(stop: RouteStop): Promise<MetroHub | undefined> {
     let task = this.hubs.get(stop.id);
     if (!task) {
       task = findMetroHubNear(this.amap, stop.location);
@@ -485,7 +463,7 @@ function sumSegments(segments: LegSegment[]): { distanceMeters: number; duration
 }
 
 function emptyLeg(mode: TripTransportMode, straight: number): Omit<LegResult, "note"> {
-  return { mode, distanceMeters: Math.round(straight), durationSeconds: 0, polyline: "", segments: [] };
+  return { mode, distanceMeters: Math.round(straight), durationSeconds: 0, polyline: "", segments: [], status: "unknown" };
 }
 
 /** 「地铁2号线(浦东国际机场--徐泾东)」→「地铁2号线」，括号里的方向信息在地图上太长 */

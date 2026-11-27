@@ -1,3 +1,8 @@
+import { randomUUID } from "node:crypto";
+import type { TravelProviders } from "../providers/types.js";
+import { registerHotelRoutes } from "./hotels.js";
+import { WorkspaceConflictError } from "../trip/store.js";
+import { parseWorkspacePatch } from "./workspace-patch.js";
 import express, { type Express, type NextFunction, type Request, type Response } from "express";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -24,9 +29,9 @@ export interface WebApp {
  * 组装 Web 服务：每个浏览器会话对应一个 Agent，事件通过 SSE 推送。
  * 只监听本机，密钥不进日志，模型 Key 不下发到浏览器。
  */
-export function createWebApp(options: { config: AppConfig }): WebApp {
+export function createWebApp(options: { config: AppConfig; providers?: TravelProviders }): WebApp {
   const { config } = options;
-  const manager = new SessionManager(config);
+  const manager = new SessionManager(config, options.providers);
   const app = express();
 
   app.disable("x-powered-by");
@@ -83,6 +88,34 @@ export function createWebApp(options: { config: AppConfig }): WebApp {
     });
   });
 
+  app.get("/api/sessions/:id/workspace", (req, res) => {
+    const session = manager.get(routeParam(req, "id") ?? "");
+    if (!session) {
+      res.status(404).json({ error: "会话不存在或已过期" });
+      return;
+    }
+    res.json(session.travel.tripStore.snapshot());
+  });
+
+  app.patch("/api/sessions/:id/workspace", (req, res) => {
+    const session = manager.get(routeParam(req, "id") ?? "");
+    if (!session) {
+      res.status(404).json({ error: "会话不存在或已过期" });
+      return;
+    }
+    if (session.busy) {
+      res.status(409).json({ error: "上一条消息还在处理中，请稍候" });
+      return;
+    }
+    try {
+      const { revision, ...patch } = parseWorkspacePatch(req.body);
+      res.json(session.travel.tripStore.updateWorkspace(patch, revision));
+    } catch (error) {
+      res.status(error instanceof WorkspaceConflictError ? 409 : 400)
+        .json({ error: error instanceof Error ? error.message : "旅行状态更新失败" });
+    }
+  });
+
   app.get("/api/sessions/:id/events", (req: Request, res: Response) => {
     const sessionId = routeParam(req, "id");
     const session = sessionId ? manager.get(sessionId) : undefined;
@@ -114,8 +147,24 @@ export function createWebApp(options: { config: AppConfig }): WebApp {
       res.status(409).json({ error: "上一条消息还在处理中，请稍候" });
       return;
     }
-    res.status(202).json({ accepted: true });
-    void session.prompt(text);
+    const turnId = randomUUID();
+    res.status(202).json({ accepted: true, turnId });
+    void session.prompt(text, turnId);
+  });
+
+  app.post("/api/sessions/:id/messages/abort", (req, res) => {
+    const session = manager.get(req.params.id);
+    if (!session) {
+      res.status(404).json({ error: "会话不存在或已过期" });
+      return;
+    }
+    const turnId: unknown = req.body?.turnId;
+    if (typeof turnId !== "string" || !turnId) {
+      res.status(400).json({ error: "请提供本轮消息的 turnId" });
+      return;
+    }
+    const accepted = session.interrupt(turnId);
+    res.status(accepted ? 202 : 200).json({ accepted });
   });
 
   app.patch("/api/sessions/:id/plans/:planId", (req: Request, res: Response) => {
@@ -143,12 +192,48 @@ export function createWebApp(options: { config: AppConfig }): WebApp {
       const plan = session.updatePlan(planId, patch);
       res.json({ ok: true, plan });
     } catch (error) {
-      if (error instanceof BusyError) {
+      if (error instanceof BusyError || error instanceof WorkspaceConflictError) {
         res.status(409).json({ error: error.message });
         return;
       }
       const message = error instanceof Error ? error.message : "保存失败";
       res.status(message.includes("不存在") ? 404 : 400).json({ error: message });
+    }
+  });
+
+  app.post("/api/sessions/:id/plan-proposals/:proposalId/decision", async (req, res, next) => {
+    const session = manager.get(req.params.id);
+    if (!session) {
+      res.status(404).json({ error: "会话不存在或已过期" });
+      return;
+    }
+    if (session.busy) {
+      res.status(409).json({ error: "当前回合还在生成，请稍候" });
+      return;
+    }
+    const action: unknown = req.body?.action;
+    if (action !== "apply" && action !== "reject") {
+      res.status(400).json({ error: "action 必须为 apply 或 reject" });
+      return;
+    }
+    let plan;
+    try {
+      const patch = action === "apply" && req.body.patch !== undefined ? parsePlanPatch(req.body.patch) : undefined;
+      plan = session.travel.tripStore.decideProposal(req.params.proposalId, action, patch);
+    } catch (error) {
+      res.status(error instanceof WorkspaceConflictError ? 409 : 400)
+        .json({ error: error instanceof Error ? error.message : "处理行程建议失败" });
+      return;
+    }
+    if (plan === undefined) {
+      res.status(404).json({ error: "这条行程建议已处理或不存在" });
+      return;
+    }
+    try {
+      const routes = plan ? await session.travel.planning.routes(plan) : undefined;
+      res.json({ ok: true, plan, schedule: routes?.schedule });
+    } catch (error) {
+      next(error);
     }
   });
 
@@ -314,6 +399,10 @@ export function createWebApp(options: { config: AppConfig }): WebApp {
       res.status(404).json({ error: "会话不存在或已过期，请刷新页面" });
       return;
     }
+    if (session.busy) {
+      res.status(409).json({ error: "上一条消息还在处理中，请稍候" });
+      return;
+    }
     if (!planId || !session.selectPlan(planId)) {
       res.status(404).json({ error: "方案不存在" });
       return;
@@ -326,6 +415,8 @@ export function createWebApp(options: { config: AppConfig }): WebApp {
     if (sessionId) manager.remove(sessionId);
     res.json({ ok: true });
   });
+
+  registerHotelRoutes(app, manager);
 
   app.use("/api", (_req: Request, res: Response) => {
     res.status(404).json({ error: "接口不存在" });
@@ -345,6 +436,10 @@ export function createWebApp(options: { config: AppConfig }): WebApp {
   app.use((error: unknown, _req: Request, res: Response, _next: NextFunction) => {
     if (error instanceof BusyError) {
       res.status(429).json({ error: error.message });
+      return;
+    }
+    if (error instanceof SyntaxError && "status" in error && error.status === 400) {
+      res.status(400).json({ error: "请求体不是有效的 JSON" });
       return;
     }
     console.error("[web] 请求处理失败：", error);

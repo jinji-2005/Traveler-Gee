@@ -1,4 +1,4 @@
-import { describeConflict, detectDayConflicts, shiftStopsFrom } from "./schedule.js";
+import { describeConflict, detectDayConflicts, leaveMinutes, parseClock, shiftStopsFrom } from "./schedule.js";
 
 const DAY_COLORS = ["#b8482f", "#2f6f68", "#a9762a", "#6b5b95", "#5b6b7a", "#8a5a44", "#4a6fa5"];
 const STOP_KINDS = ["start", "sight", "food", "hotel", "transport", "other"];
@@ -9,6 +9,7 @@ const els = {
   composer: document.getElementById("composer"),
   input: document.getElementById("input"),
   send: document.getElementById("send"),
+  stop: document.getElementById("stop-turn"),
   suggestions: document.getElementById("suggestions"),
   conn: document.getElementById("conn"),
   connText: document.getElementById("conn-text"),
@@ -24,6 +25,7 @@ const els = {
   headWeather: document.getElementById("head-weather"),
   tabs: document.getElementById("tabs"),
   planBody: document.getElementById("plan-body"),
+  proposal: document.getElementById("plan-proposal"),
   planCount: document.getElementById("plan-count"),
   toast: document.getElementById("toast"),
 };
@@ -37,6 +39,8 @@ const state = {
   adoptedPlanId: null,
   skipped: new Set(),
   busy: false,
+  turnId: null,
+  stopping: false,
   eventSource: null,
   current: null,
   /** 本轮（一次用户提问到 done）产生的助手消息，用于回答完成后统一收起过程 */
@@ -52,6 +56,9 @@ const state = {
   markReady: null,
   editingPlanId: null,
   draftPlan: null,
+  planProposal: null,
+  editingProposalId: null,
+  decidingProposal: false,
   saveTimer: null,
   ignorePlanRenderUntil: 0,
   lastCity: localStorage.getItem("travel.lastCity") || "",
@@ -254,7 +261,8 @@ function handleEvent(event) {
       state.sessionId = event.sessionId;
       state.plans = event.plans ?? [];
       state.activePlanId = event.selectedPlanId ?? null;
-      setBusy(event.busy);
+      state.planProposal = event.planProposal ?? null;
+      setBusy(event.busy, event.turnId);
       renderUsage(event.usage);
       renderPlans();
       renderMap();
@@ -265,7 +273,7 @@ function handleEvent(event) {
       }
       break;
     case "status":
-      setBusy(event.busy);
+      setBusy(event.busy, event.turnId);
       if (event.note) showToast(event.note, 5000);
       break;
     case "assistant_start":
@@ -293,10 +301,22 @@ function handleEvent(event) {
       }
       break;
     }
+    case "plan_proposal":
+      state.planProposal = event.proposal;
+      if (state.editingProposalId && state.editingProposalId !== event.proposal?.id && !state.decidingProposal) {
+        cancelEdit();
+      } else {
+        renderProposal();
+      }
+      break;
     case "plan_selected":
       state.activePlanId = event.planId;
       renderPlans();
       renderMap();
+      break;
+    case "interrupted":
+      finishAssistant();
+      appendNotice("已停止生成。");
       break;
     case "usage":
       renderUsage(event.usage);
@@ -488,9 +508,15 @@ function finishToolChip(event) {
 
 /* ---------------- 状态 ---------------- */
 
-function setBusy(busy) {
+function setBusy(busy, turnId = state.turnId) {
+  if (!busy || turnId !== state.turnId) state.stopping = false;
   state.busy = busy;
+  state.turnId = busy ? turnId : null;
+  els.send.hidden = busy;
   els.send.disabled = busy || !state.sessionId;
+  els.stop.hidden = !busy;
+  els.stop.disabled = !state.turnId || state.stopping;
+  renderProposal();
   updateConn();
   document.querySelectorAll(".refine-btn").forEach((button) => {
     button.disabled = busy;
@@ -548,6 +574,7 @@ function scrollToBottom() {
 /* ---------------- 发送 ---------------- */
 
 function bindEvents() {
+  els.stop.addEventListener("click", stopTurn);
   els.composer.addEventListener("submit", (event) => {
     event.preventDefault();
     send(els.input.value);
@@ -636,9 +663,10 @@ async function send(rawText) {
   const text = String(rawText ?? "").trim();
   if (!text || !state.sessionId || state.busy) return;
 
+  const sessionId = state.sessionId;
   // 等 SSE 建连（最多 1.5s），否则极快的第一条消息可能错过流式事件
   await Promise.race([state.ready, new Promise((resolve) => setTimeout(resolve, 1500))]);
-  if (!state.sessionId) return;
+  if (state.sessionId !== sessionId || state.busy) return;
 
   appendUser(text);
   state.turn = { wraps: [], startedAt: performance.now() };
@@ -647,7 +675,7 @@ async function send(rawText) {
   setBusy(true);
 
   try {
-    const response = await fetch(`/api/sessions/${state.sessionId}/messages`, {
+    const response = await fetch(`/api/sessions/${sessionId}/messages`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ text }),
@@ -656,10 +684,36 @@ async function send(rawText) {
       const body = await response.json().catch(() => null);
       throw new Error(body?.error || `发送失败（${response.status}）`);
     }
+    const { turnId } = await response.json();
+    if (state.sessionId === sessionId && state.busy && !state.turnId) setBusy(true, turnId);
   } catch (error) {
+    if (state.sessionId !== sessionId) return;
     setBusy(false);
     appendNotice(error.message);
   }
+}
+
+async function stopTurn() {
+  const { sessionId, turnId, stopping } = state;
+  if (!sessionId || !turnId || stopping) return;
+  state.stopping = true;
+  setBusy(true);
+  try {
+    const response = await fetch(`/api/sessions/${sessionId}/messages/abort`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ turnId }),
+    });
+    if (!response.ok) throw new Error("停止请求失败，请重试。");
+    if ((await response.json()).accepted) return;
+    if (state.sessionId !== sessionId || state.turnId !== turnId) return;
+    // 回合可能恰在请求到达前结束，通过 SSE 同步空闲状态。
+  } catch (error) {
+    if (state.sessionId !== sessionId || state.turnId !== turnId) return;
+    appendNotice(error.message);
+  }
+  state.stopping = false;
+  setBusy(state.busy);
 }
 
 /* ---------------- 方案渲染 ---------------- */
@@ -682,6 +736,7 @@ function selectPlan(planId, notifyServer) {
   state.activeDayIndex = 0;
   state.selectedStopId = null;
   state.editingPlanId = null;
+  state.editingProposalId = null;
   state.draftPlan = null;
   renderPlans();
   renderMap();
@@ -757,7 +812,82 @@ function parseFilename(header) {
   return plain?.[1] ?? null;
 }
 
+function renderProposal() {
+  const proposal = state.planProposal;
+  const base = getActivePlan();
+  els.proposal.replaceChildren();
+  els.proposal.hidden = !proposal || base?.id !== proposal.plan.id;
+  if (els.proposal.hidden) return;
+  const stale = base.revision !== proposal.baseRevision;
+  els.proposal.append(el("strong", null, stale ? "行程建议已过期" : "行程调整待你确认"));
+  if (proposal.reason) els.proposal.append(el("p", null, proposal.reason));
+  if (!stale) {
+    const minutes = (seconds) => seconds == null ? "待核验" : `${Math.round(seconds / 60)} 分钟`;
+    els.proposal.append(el("p", null,
+      `相邻地点交通（不含住宿接驳） ${minutes(proposal.beforeSeconds)} → ${minutes(proposal.afterSeconds)}`));
+    if (proposal.scheduleStatus === "conflict") els.proposal.append(el("p", null, "建议仍有交通时间冲突。"));
+    const details = el("details");
+    details.append(el("summary", null, "查看地点与到达时间"));
+    const stops = (day) => day?.stops.map((stop) => `${stop.time} ${stop.name}`).join(" → ") || "无";
+    for (let index = 0; index < Math.max(base.days.length, proposal.plan.days.length); index += 1) {
+      const before = base.days[index];
+      const after = proposal.plan.days[index];
+      details.append(el("p", null, `${after?.label ?? before?.label} · 原：${stops(before)}`),
+        el("p", null, `建议：${stops(after)}`));
+    }
+    els.proposal.append(details);
+  }
+  const actions = el("div", "plan-head-right");
+  const action = (text, handler, primary = false) => {
+    const button = el("button", primary ? "plan-btn is-primary" : "plan-btn", text);
+    button.type = "button";
+    button.disabled = state.busy || state.decidingProposal || Boolean(state.editingPlanId);
+    button.addEventListener("click", handler);
+    actions.append(button);
+  };
+  if (!stale) {
+    action("应用建议", () => void decideProposal(proposal, "apply"), true);
+    action("编辑后应用", () => startEdit(proposal.plan, proposal.id));
+  }
+  action("保留原方案", () => void decideProposal(proposal, "reject"));
+  els.proposal.append(actions);
+}
+
+async function decideProposal(proposal, action, patch) {
+  if (state.busy || state.decidingProposal) return;
+  const sessionId = state.sessionId;
+  state.decidingProposal = true;
+  renderProposal();
+  try {
+    const response = await fetch(`/api/sessions/${sessionId}/plan-proposals/${proposal.id}/decision`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ action, patch }),
+    });
+    const data = await response.json();
+    if (state.sessionId !== sessionId) return;
+    if (!response.ok) throw new Error(data.error || "处理建议失败");
+    if (state.planProposal?.id === proposal.id) state.planProposal = null;
+    const local = state.plans.find((plan) => plan.id === data.plan?.id);
+    if (data.plan && (!local || local.revision < data.plan.revision)) {
+      upsertPlan(data.plan);
+      renderMap();
+    }
+    cancelEdit();
+    showToast(data.schedule?.status === "conflict" ? "建议已应用，仍有交通时间冲突"
+      : action === "apply" ? "已应用行程建议" : "已保留原方案");
+  } catch (error) {
+    if (state.sessionId === sessionId) showToast(error.message, 5000);
+  } finally {
+    if (state.sessionId === sessionId) {
+      state.decidingProposal = false;
+      renderProposal();
+    }
+  }
+}
+
 function renderPlans() {
+  renderProposal();
   const plan = getActivePlan();
   state.activePlanId = plan?.id ?? null;
   els.planCount.textContent = state.plans.length ? `${state.plans.length} 套方案` : "";
@@ -989,7 +1119,7 @@ function renderPlanHead(plan, view, editing, conflictCount) {
     const cancel = el("button", "plan-btn", "取消");
     cancel.type = "button";
     cancel.addEventListener("click", cancelEdit);
-    const save = el("button", "plan-btn is-primary", "保存方案");
+    const save = el("button", "plan-btn is-primary", state.editingProposalId ? "保存并应用" : "保存方案");
     save.type = "button";
     save.addEventListener("click", () => {
       void saveDraft(plan);
@@ -1293,23 +1423,30 @@ function renderConflictTip(conflict, onShift) {
 function startEditWithShift(plan, dayIndex, conflict) {
   state.activeDayIndex = dayIndex;
   startEdit(plan);
-  const day = state.draftPlan?.days[dayIndex];
-  if (!day) return;
-  day.stops = shiftStopsFrom(day.stops, conflict.stopIndex + 1, conflict.minutesLate);
-  renderPlans();
-  showToast(`已顺延 ${conflict.minutesLate} 分钟，确认后点「保存方案」`, 3200);
+  shiftDraftConflict(state.draftPlan, dayIndex, conflict);
 }
 
 /** 编辑态顺延：只改草稿、不写服务端，等用户点「保存方案」 */
 function shiftDraftConflict(view, dayIndex, conflict) {
   const day = view.days[dayIndex];
   if (!day) return;
-  day.stops = shiftStopsFrom(day.stops, conflict.stopIndex + 1, conflict.minutesLate);
+  const startIndex = conflict.stopIndex + 1;
+  const affected = day.stops.slice(startIndex);
+  if (affected.some((stop) => stop.locked)) {
+    showToast("顺延会改变固定活动，请手动调整其他停留点。", 4000);
+    return;
+  }
+  if (affected.some((stop) => (leaveMinutes(stop) ?? parseClock(stop.time) ?? 0) + conflict.minutesLate >= 1440)) {
+    showToast("顺延会跨过午夜，请调整当天行程。", 4000);
+    return;
+  }
+  day.stops = shiftStopsFrom(day.stops, startIndex, conflict.minutesLate);
   renderPlans();
   showToast(`已顺延 ${conflict.minutesLate} 分钟，确认后点「保存方案」`, 3000);
 }
 
-function startEdit(plan) {
+function startEdit(plan, proposalId = null) {
+  state.editingProposalId = proposalId;
   state.editingPlanId = plan.id;
   state.draftPlan =
     typeof structuredClone === "function"
@@ -1320,6 +1457,7 @@ function startEdit(plan) {
 
 function cancelEdit() {
   state.editingPlanId = null;
+  state.editingProposalId = null;
   state.draftPlan = null;
   renderPlans();
 }
@@ -1444,13 +1582,20 @@ async function saveDraft(plan) {
     return;
   }
 
+  if (state.editingProposalId) {
+    if (state.planProposal?.id === state.editingProposalId) {
+      await decideProposal(state.planProposal, "apply", payloadOf(draft));
+    }
+    return;
+  }
+
   setSaveBadge(plan.id, "saving");
   state.ignorePlanRenderUntil = Date.now() + 2500;
   try {
     const response = await fetch(`/api/sessions/${state.sessionId}/plans/${plan.id}`, {
       method: "PATCH",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify(payloadOf(draft)),
+      body: JSON.stringify({ ...payloadOf(draft), revision: draft.revision }),
     });
     const data = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(data.error || "保存失败");
@@ -1481,6 +1626,7 @@ function payloadOf(plan) {
         location: `${stop.location.lng},${stop.location.lat}`,
         kind: stop.kind,
         stayMinutes: stop.stayMinutes,
+        locked: stop.locked,
         arriveBy: stop.arriveBy || undefined,
         note: stop.note,
       })),
@@ -1527,10 +1673,10 @@ function buildRefineMessage(plan) {
       (state.skipped.has(stop.id) ? skipped : kept).push(stop.name);
     }
   }
-  const parts = [`我想调整方案《${plan.title}》（planId=${plan.id}）。`];
+  const parts = [`我想调整方案《${plan.title}》。`];
   if (skipped.length) parts.push(`去掉：${skipped.join("、")}。`);
   if (kept.length) parts.push(`保留：${kept.join("、")}。`);
-  parts.push("请重新梳理时间与交通衔接，避免折返；需要时重新查路线和天气，最后用 trip_save_plan 覆盖更新这个方案。");
+  parts.push("请重新梳理时间与交通衔接，避免折返；需要时重新查路线和天气，请用完整方案标题提交调整建议，等我在行程栏确认。");
   return parts.join("");
 }
 
@@ -2970,6 +3116,11 @@ function resetUi() {
   state.plans = [];
   state.activePlanId = null;
   state.adoptedPlanId = null;
+  state.planProposal = null;
+  state.decidingProposal = false;
+  state.editingProposalId = null;
+  state.editingPlanId = null;
+  state.draftPlan = null;
   state.skipped.clear();
   state.current = null;
   state.turn = null;

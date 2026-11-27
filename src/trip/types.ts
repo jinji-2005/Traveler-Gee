@@ -1,4 +1,5 @@
-import type { LngLat } from "../amap/types.js";
+import type { PlanLegsResponse } from "./routes.js";
+import type { LngLat, RouteMode } from "../amap/types.js";
 
 /** 停留点类型，前端据此选择图标与颜色 */
 export type TripStopKind = "start" | "sight" | "food" | "hotel" | "transport" | "other";
@@ -35,6 +36,7 @@ export interface TripStop {
   kind: TripStopKind;
   /** 建议停留时长（分钟） */
   stayMinutes?: number;
+  locked?: boolean;
   /** 从上一站怎么过来；第一站忽略，缺省时按距离推断 */
   arriveBy?: TripTransportMode;
   note?: string;
@@ -59,6 +61,10 @@ export interface TripPlan {
   /** 行程所在城市的 citycode（如上海 021），公交/地铁路段规划必需 */
   city?: string;
   days: TripDay[];
+  routes?: PlanLegsResponse;
+  hotel?: HotelCandidate;
+  citycode?: string;
+  transportMode?: RouteMode;
   /** 每次写入递增，用于判断网页上的修改是否已同步给 Agent */
   revision: number;
   createdAt: string;
@@ -67,6 +73,8 @@ export interface TripPlan {
 
 /** 模型通过 trip_save_plan 提交的草稿；坐标已由工具层归一化 */
 export interface TripPlanDraft {
+  citycode?: string;
+  transportMode?: RouteMode;
   title: string;
   summary?: string;
   budgetYuan?: number;
@@ -82,6 +90,7 @@ export interface TripPlanDraft {
       location: LngLat;
       kind?: TripStopKind;
       stayMinutes?: number;
+      locked?: boolean;
       arriveBy?: TripTransportMode;
       note?: string;
     }>;
@@ -90,8 +99,67 @@ export interface TripPlanDraft {
 
 /** 网页编辑时提交的部分更新；缺省字段保持不变，null 表示清空 */
 export interface TripPlanPatch {
+  city?: string;
+  citycode?: string;
+  transportMode?: RouteMode;
+  revision?: number;
   title?: string;
   summary?: string | null;
   budgetYuan?: number | null;
   days?: TripPlanDraft["days"];
+}
+/** 用户明确给出的旅行需求，未知字段可省略。 */
+export interface TripRequirements {
+  destination?: string;
+  startDate?: string;
+  endDate?: string;
+  days?: number;
+  budgetYuan?: number;
+  travelers?: number;
+  interests?: string[];
+  transportPreference?: string;
+  hotelPreference?: string;
+  mustVisit?: string[];
+  notes?: string;
+}
+
+/** 可由用户收藏的地点。 */
+export interface SavedPlace {
+  id: string;
+  name: string;
+  location: LngLat;
+}
+
+/** 当前会话的旅行状态快照。 */
+export interface TravelWorkspace {
+  revision: number;
+  requirements: TripRequirements;
+  plans: TripPlan[];
+  activePlanId: string | null;
+  planProposal: PlanProposal | null;
+  savedPlaces: SavedPlace[];
+  hotelCandidates: HotelCandidate[];
+  selectedHotel: HotelCandidate | null;
+}
+
+/** 高德住宿 POI 及基于样本地点的交通比较。 */
+export interface HotelCandidate extends SavedPlace {
+  district: string | null;
+  address: string | null;
+  rating: number | null;
+  nearestMetro: { name: string; distanceMeters: number } | null;
+  commutes: Array<{ destination: string; mode: RouteMode; durationSeconds: number | null }>;
+  price: null;
+  availability: "unknown";
+}
+
+/** 待用户确认的当前方案调整及路线对比。 */
+export interface PlanProposal {
+  id: string;
+  baseRevision: number;
+  plan: TripPlan;
+  reason?: string;
+  beforeSeconds: number | null;
+  afterSeconds: number | null;
+  scheduleStatus: string;
 }

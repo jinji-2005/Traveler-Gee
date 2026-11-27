@@ -1,3 +1,4 @@
+import { createTravelProviders } from "../providers/index.js";
 import { randomUUID } from "node:crypto";
 import type { Response } from "express";
 import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent";
@@ -5,9 +6,9 @@ import { createTravelSession, type TravelSession } from "../agent/session.js";
 import { WEB_SURFACE_PROMPT } from "../agent/system-prompt.js";
 import type { AppConfig } from "../config.js";
 import type { TripStoreEvent } from "../trip/store.js";
-import type { TripPlan, TripPlanPatch } from "../trip/types.js";
-import { planTripLegs, type PlanLegsResponse } from "../trip/legs.js";
-export type { LegSegment, PlanDayLegs, PlanLeg, PlanLegsResponse } from "../trip/legs.js";
+import type { PlanProposal, TripPlan, TripPlanPatch } from "../trip/types.js";
+import type { PlanLegsResponse } from "../trip/routes.js";
+export type { LegSegment, PlanDayLegs, PlanLeg, PlanLegsResponse } from "../trip/routes.js";
 import { planDayWeather, type PlanDayWeather } from "../trip/weather.js";
 import { buildPlanArchive, type PlanArchive } from "./export-plan.js";
 
@@ -17,8 +18,7 @@ const IDLE_TIMEOUT_MS = 2 * 60 * 60_000;
 const REPLAY_LIMIT = 400;
 const SWEEP_INTERVAL_MS = 5 * 60_000;
 
-/** 路线结果按 方案 id + revision 缓存，最多保留几份 */
-const MAX_LEG_CACHE = 16;
+const MAX_EXPORT_CACHE = 16;
 
 /** 天气卡片按 方案 id + revision + 日期 缓存，预报一天更新几次，半小时后重查 */
 const MAX_WEATHER_CACHE = 24;
@@ -50,11 +50,13 @@ export type ServerEvent =
       type: "ready";
       sessionId: string;
       busy: boolean;
+      turnId: string | null;
+      planProposal: PlanProposal | null;
       plans: TripPlan[];
       selectedPlanId: string | null;
       usage: SessionUsage;
     }
-  | { type: "status"; busy: boolean; note?: string }
+  | { type: "status"; busy: boolean; turnId?: string; note?: string }
   | { type: "assistant_start" }
   | { type: "delta"; text: string }
   | { type: "thinking"; text: string }
@@ -62,8 +64,11 @@ export type ServerEvent =
   | { type: "tool_end"; toolCallId: string; toolName: string; ok: boolean; durationMs: number }
   | { type: "plan_saved"; plan: TripPlan }
   | { type: "plan_selected"; planId: string }
+  | { type: "plan_proposal"; proposal: PlanProposal | null }
+  | Extract<TripStoreEvent, { type: "workspace_updated" }>
   | { type: "usage"; usage: SessionUsage }
   | { type: "done" }
+  | { type: "interrupted"; turnId: string }
   | { type: "error"; message: string };
 
 export class BusyError extends Error {
@@ -97,16 +102,15 @@ export interface SessionSummary {
 export class WebSession {
   readonly id = randomUUID();
   readonly travel: TravelSession;
-  busy = false;
+  private turn: { id: string; controller: AbortController } | undefined;
+  get busy(): boolean {
+    return this.turn !== undefined;
+  }
   lastActive = Date.now();
 
   private readonly clients = new Set<Response>();
   /** 当前这一轮的事件缓存，供中途刷新页面时补发 */
   private replay: ServerEvent[] = [];
-  /** 已同步给 Agent 的方案版本，避免重复注入 */
-  private readonly lastSyncedRevision = new Map<string, number>();
-  private readonly legCache = new Map<string, PlanLegsResponse>();
-  private readonly legInflight = new Map<string, Promise<PlanLegsResponse>>();
   private readonly weatherCache = new Map<string, { at: number; value: PlanDayWeather }>();
   private readonly weatherInflight = new Map<string, Promise<PlanDayWeather>>();
   private readonly exportCache = new Map<string, PlanArchive>();
@@ -120,8 +124,8 @@ export class WebSession {
     this.unsubscribeStore = travel.tripStore.subscribe(this.handleStoreEvent);
   }
 
-  static async create(config: AppConfig): Promise<WebSession> {
-    const travel = await createTravelSession({ config, appendSystemPrompt: [WEB_SURFACE_PROMPT] });
+  static async create(config: AppConfig, providers = createTravelProviders(config)): Promise<WebSession> {
+    const travel = await createTravelSession({ config, providers, requirePlanApproval: true, appendSystemPrompt: [WEB_SURFACE_PROMPT] });
     return new WebSession(travel);
   }
 
@@ -139,6 +143,8 @@ export class WebSession {
       type: "ready",
       sessionId: this.id,
       busy: this.busy,
+      turnId: this.turn?.id ?? null,
+      planProposal: this.travel.tripStore.getProposal(),
       plans: this.travel.tripStore.list(),
       selectedPlanId: this.travel.tripStore.getSelectedId(),
       usage: this.tokenUsage(),
@@ -159,23 +165,41 @@ export class WebSession {
     return this.clients.size > 0;
   }
 
-  async prompt(text: string): Promise<void> {
+  /** 运行一轮对话，取消后仍等工具退出才释放会话。 */
+  async prompt(text: string, turnId: string): Promise<void> {
     if (this.busy) throw new BusyError();
-    this.busy = true;
+    const controller = new AbortController();
+    this.turn = { id: turnId, controller };
     this.lastActive = Date.now();
     this.replay = [];
-    this.broadcast({ type: "status", busy: true });
+    this.broadcast({ type: "status", busy: true, turnId });
     try {
-      await this.travel.session.prompt(text);
-      this.broadcast({ type: "done" });
+      await this.travel.prompt(text, controller.signal);
+      if (!controller.signal.aborted) this.broadcast({ type: "done" });
     } catch (error) {
-      this.broadcast({ type: "error", message: error instanceof Error ? error.message : String(error) });
+      if (!controller.signal.aborted) {
+        this.broadcast({ type: "error", message: error instanceof Error ? error.message : String(error) });
+      }
     } finally {
-      this.busy = false;
+      if (controller.signal.aborted) this.broadcast({ type: "interrupted", turnId });
+      this.turn = undefined;
       this.lastActive = Date.now();
       this.broadcast({ type: "usage", usage: this.tokenUsage() });
-      this.broadcast({ type: "status", busy: false });
+      this.broadcast({ type: "status", busy: false, turnId });
     }
+  }
+
+  /** 只停止指定回合，避免延迟到达的请求影响下一轮。 */
+  interrupt(turnId: string): boolean {
+    const turn = this.turn;
+    if (!turn || turn.id !== turnId) return false;
+    if (!turn.controller.signal.aborted) {
+      turn.controller.abort();
+      void this.travel.session.abort().catch((error: unknown) => {
+        console.error("[web] 停止 Pi 会话失败", error);
+      });
+    }
+    return true;
   }
 
   /** 本次会话累计 token：直接用 Pi 会话统计，避免自己累加漏掉重试与压缩 */
@@ -290,36 +314,7 @@ export class WebSession {
   async planLegs(planId: string): Promise<PlanLegsResponse> {
     const plan = this.travel.tripStore.get(planId);
     if (!plan) throw new Error(`方案 ${planId} 不存在`);
-
-    const key = `${planId}:${plan.revision}`;
-    const cached = this.legCache.get(key);
-    if (cached) return cached;
-    const running = this.legInflight.get(key);
-    if (running) return running;
-
-    const task = this.computeLegs(plan, key).finally(() => this.legInflight.delete(key));
-    this.legInflight.set(key, task);
-    return task;
-  }
-
-  private async computeLegs(plan: TripPlan, key: string): Promise<PlanLegsResponse> {
-    const response = await planTripLegs(this.travel.amap, plan);
-    this.legCache.set(key, response);
-    this.pruneLegCache(plan.id, key);
-    return response;
-  }
-
-  /** 只保留当前方案最新版本的路线，再按总量兜底，避免内存无限涨 */
-  private pruneLegCache(planId: string, keepKey: string): void {
-    const prefix = `${planId}:`;
-    for (const key of [...this.legCache.keys()]) {
-      if (key.startsWith(prefix) && key !== keepKey) this.legCache.delete(key);
-    }
-    while (this.legCache.size > MAX_LEG_CACHE) {
-      const oldest = this.legCache.keys().next().value;
-      if (!oldest) break;
-      this.legCache.delete(oldest);
-    }
+    return this.travel.planning.routes(plan);
   }
 
   /**
@@ -375,7 +370,7 @@ export class WebSession {
     if (running) return running;
 
     const task = (async () => {
-      const legs = await this.planLegs(planId);
+      const legs = await this.travel.planning.routes(plan);
       const archive = await buildPlanArchive({ plan, legs, amap: this.travel.amap });
       this.exportCache.set(key, archive);
       this.pruneExportCache(planId, key);
@@ -391,7 +386,7 @@ export class WebSession {
     for (const key of [...this.exportCache.keys()]) {
       if (key.startsWith(prefix) && key !== keepKey) this.exportCache.delete(key);
     }
-    while (this.exportCache.size > MAX_LEG_CACHE) {
+    while (this.exportCache.size > MAX_EXPORT_CACHE) {
       const oldest = this.exportCache.keys().next().value;
       if (!oldest) break;
       this.exportCache.delete(oldest);
@@ -399,6 +394,7 @@ export class WebSession {
   }
 
   dispose(): void {
+    if (this.turn) this.interrupt(this.turn.id);
     this.unsubscribeAgent();
     this.unsubscribeStore();
     for (const client of this.clients) client.end();
@@ -454,35 +450,18 @@ export class WebSession {
   };
 
   private readonly handleStoreEvent = (event: TripStoreEvent): void => {
-    if (event.type === "plan_selected") {
-      this.broadcast({ type: "plan_selected", planId: event.planId });
-      return;
+    this.broadcast(event.type === "plan_saved" ? { type: "plan_saved", plan: event.plan } : event);
+    if (event.type === "workspace_updated" && event.changed.includes("planProposal")) {
+      this.broadcast({ type: "plan_proposal", proposal: this.travel.tripStore.getProposal() });
     }
-    this.broadcast({ type: "plan_saved", plan: event.plan });
-    if (event.source === "user") this.syncPlanToAgent(event.plan);
-  };
-
-  /**
-   * 把用户的手动修改作为一条不显示的 custom message 挂进会话，
-   * 下一轮对话时模型就能看到最新版本；不会触发新的一轮推理。
-   */
-  private syncPlanToAgent(plan: TripPlan): void {
-    if (plan.revision <= (this.lastSyncedRevision.get(plan.id) ?? 0)) return;
-    this.lastSyncedRevision.set(plan.id, plan.revision);
-    void this.travel.session
-      .sendCustomMessage(
-        {
-          customType: "trip_plan_updated",
-          content: planSnapshot(plan),
-          display: false,
-          details: { planId: plan.id, revision: plan.revision },
-        },
-        { deliverAs: "nextTurn" },
-      )
-      .catch((error: unknown) => {
-        console.error("[web] 同步方案到 Agent 失败：", error);
+    if (event.type !== "workspace_updated") {
+      this.broadcast({
+        type: "workspace_updated",
+        revision: this.travel.tripStore.getRevision(),
+        changed: [event.type === "plan_saved" ? "plans" : "activePlanId"],
       });
-  }
+    }
+  };
 
   private broadcast(event: ServerEvent): void {
     if (this.busy) {
@@ -502,7 +481,10 @@ export class SessionManager {
   private readonly sessions = new Map<string, WebSession>();
   private readonly sweeper: NodeJS.Timeout;
 
-  constructor(private readonly config: AppConfig) {
+  constructor(
+    private readonly config: AppConfig,
+    private readonly providers = createTravelProviders(config),
+  ) {
     this.sweeper = setInterval(() => this.sweepIdle(), SWEEP_INTERVAL_MS);
     this.sweeper.unref();
   }
@@ -515,7 +497,7 @@ export class SessionManager {
       if (!oldest) throw new BusyError();
       this.remove(oldest.id);
     }
-    const session = await WebSession.create(this.config);
+    const session = await WebSession.create(this.config, this.providers);
     this.sessions.set(session.id, session);
     return session;
   }
@@ -549,33 +531,6 @@ export class SessionManager {
       if (now - session.lastActive > IDLE_TIMEOUT_MS) this.remove(session.id);
     }
   }
-}
-
-/** 把方案压成一段紧凑文本，作为 custom message 注入 Agent 上下文 */
-function planSnapshot(plan: TripPlan): string {
-  const lines = [
-    `用户刚刚在网页上手动修改了方案《${plan.title}》（planId=${plan.id}），这是最新版本。`,
-  ];
-  if (plan.summary) lines.push(`摘要：${plan.summary}`);
-  if (plan.budgetYuan !== undefined) lines.push(`总预算：${plan.budgetYuan} 元`);
-  if (plan.city) lines.push(`city=${plan.city}`);
-
-  for (const day of plan.days) {
-    lines.push(`${day.label}${day.date ? `（${day.date}）` : ""}：`);
-    day.stops.forEach((stop, index) => {
-      const bits = [
-        `${index + 1}. ${stop.time} ${stop.name}`,
-        `@${stop.location.lng.toFixed(4)},${stop.location.lat.toFixed(4)}`,
-      ];
-      if (index > 0 && stop.arriveBy) bits.push(`arriveBy=${stop.arriveBy}`);
-      if (stop.stayMinutes) bits.push(`停留 ${stop.stayMinutes} 分钟`);
-      if (stop.note) bits.push(stop.note);
-      lines.push(bits.join(" · "));
-    });
-  }
-
-  lines.push("请以这份最新版为准，不要沿用旧版本；需要调整时用 trip_save_plan 覆盖同一个 planId。");
-  return lines.join("\n");
 }
 
 /** 从工具参数里挑几个可读字段，避免把整条 polyline 推到前端 */

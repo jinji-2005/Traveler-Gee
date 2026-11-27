@@ -1,6 +1,6 @@
 import { defineTool } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import type { AmapClient } from "../amap/client.js";
+import type { RouteProvider } from "../providers/types.js";
 import { parseLngLat } from "../amap/normalize.js";
 import { formatDistance, formatDuration } from "../utils/format.js";
 import { jsonResult } from "./result.js";
@@ -8,7 +8,7 @@ import { jsonResult } from "./result.js";
 /** 单步导航指令超过该数量时截断，避免把上下文塞满 */
 const MAX_STEPS = 30;
 
-export function createPlanRouteTool(amap: AmapClient) {
+export function createPlanRouteTool(amap: RouteProvider) {
   return defineTool({
     name: "amap_plan_route",
     label: "路径规划",

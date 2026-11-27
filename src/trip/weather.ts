@@ -1,6 +1,8 @@
-import type { AmapClient } from "../amap/client.js";
+import type { TravelProviders } from "../providers/types.js";
 import type { WeatherDay, WeatherLive } from "../amap/types.js";
 import type { TripPlan } from "./types.js";
+
+type WeatherLookup = Pick<TravelProviders, "weather" | "regeocode">;
 
 /** 地图左上角卡片要用到的一天天气；预报只覆盖未来 4 天，超出范围时 day 为空 */
 export interface PlanDayWeather {
@@ -22,7 +24,7 @@ const ADCODE_PATTERN = /^\d{6}$/;
 
 /** 高德天气接口按 adcode 查询，方案里只存了 citycode，所以先用第一个停靠点反查城市 */
 export async function planDayWeather(
-  amap: AmapClient,
+  amap: WeatherLookup,
   plan: TripPlan,
   date?: string,
 ): Promise<PlanDayWeather> {
@@ -40,7 +42,7 @@ export async function planDayWeather(
   };
 }
 
-async function resolveWeatherCity(amap: AmapClient, plan: TripPlan): Promise<string> {
+async function resolveWeatherCity(amap: WeatherLookup, plan: TripPlan): Promise<string> {
   const stop = plan.days.flatMap((day) => day.stops)[0];
   if (stop) {
     const address = await amap.regeocode(stop.location);
