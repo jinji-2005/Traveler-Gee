@@ -20,6 +20,9 @@ export const hotelSearchSchema = Type.Object({
 
 const SHORTLIST = 3;
 
+/** 缺少可用于检索的城市或中心坐标。 */
+export class HotelQueryError extends Error {}
+
 function averageCommute(candidate: HotelCandidate): number {
   if (candidate.commutes.length === 0 || candidate.commutes.some((route) => route.durationSeconds === null)) {
     return Infinity;
@@ -40,7 +43,7 @@ export async function searchHotels(
   const sample = [...new Map(anchors.map((stop) => [stop.name, stop])).values()].slice(0, 2);
   const anchor = sample[0]?.location;
   const center = query.center ?? (!query.area && !query.city ? anchor : undefined);
-  if (!city && !center) throw new Error("请提供酒店搜索城市或中心坐标");
+  if (!city && !center) throw new HotelQueryError("请提供酒店搜索城市或中心坐标");
   const venue = { types: POI_CATEGORY_TYPES.hotel, limit: 10 };
   const pois = center
     ? await provider.searchAround({ ...venue, location: center, radiusMeters: 3000, keywords: query.keyword })

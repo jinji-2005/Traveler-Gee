@@ -1,3 +1,5 @@
+import { AmapClient } from "../src/amap/client.js";
+import type { TravelProviders } from "../src/providers/types.js";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { mkdtemp } from "node:fs/promises";
@@ -8,7 +10,7 @@ import { test } from "node:test";
 import { PROJECT_ROOT, type AppConfig } from "../src/config.js";
 import { createWebApp } from "../src/server/index.js";
 
-async function startTestServer() {
+async function startTestServer(providers?: TravelProviders) {
   const dataDir = await mkdtemp(join(tmpdir(), "travel-web-"));
   const config: AppConfig = {
     projectRoot: PROJECT_ROOT,
@@ -24,7 +26,7 @@ async function startTestServer() {
     web: { host: "127.0.0.1", port: 0 },
   };
 
-  const { app, manager } = createWebApp({ config });
+  const { app, manager } = createWebApp({ config, providers });
   const server = app.listen(0, "127.0.0.1");
   await once(server, "listening");
   const { port } = server.address() as AddressInfo;
@@ -221,6 +223,47 @@ test("Web 工作区拒绝陈旧版本并保留最新旅行需求", async () => {
     const state = await (await fetch(url)).json() as { revision: number; requirements: object };
     assert.equal(state.revision, 1);
     assert.deepEqual(state.requirements, { destination: "上海" });
+  } finally {
+    server.close();
+  }
+});
+
+test("酒店 HTTP 搜索与选择采用同一工作区，并通过 SSE 通知", async () => {
+  const providers = new AmapClient({ key: "test", qps: 1000 });
+  providers.searchText = async () => [{
+    id: "h1", name: "酒店甲", location: { lng: 121.48, lat: 31.23 },
+  }];
+  providers.searchAround = async () => [];
+  const server = await startTestServer(providers);
+  try {
+    const created = await fetch(server.base + "/api/sessions", { method: "POST" });
+    const { sessionId } = await created.json() as { sessionId: string };
+    const root = server.base + "/api/sessions/" + sessionId;
+    const stream = await fetch(root + "/events", { signal: AbortSignal.timeout(5000) });
+    const reader = stream.body?.getReader();
+    assert.ok(reader);
+    const send = (action: string, params: object) => fetch(root + "/hotels/" + action, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(params),
+    });
+    const result = await send("search", { revision: 0, query: { city: "上海" } });
+    assert.equal(result.status, 200);
+    assert.equal((await send("select", { revision: 0, hotelId: "h1" })).status, 409);
+    assert.equal((await send("select", { revision: 1, hotelId: "missing" })).status, 404);
+    assert.equal((await send("select", { revision: 1, hotelId: "h1" })).status, 200);
+    const state = await (await fetch(root + "/hotels")).json() as { selectedHotel: { id: string; price: null } };
+    assert.equal(state.selectedHotel.id, "h1");
+    assert.equal(state.selectedHotel.price, null);
+    const decoder = new TextDecoder();
+    let events = "";
+    while (!events.includes('"changed":["selectedHotel"]')) {
+      const frame = await reader.read();
+      assert.equal(frame.done, false);
+      events += decoder.decode(frame.value, { stream: true });
+    }
+    await reader.cancel();
+    assert.match(events, /"changed":\["hotelCandidates"\]/);
   } finally {
     server.close();
   }

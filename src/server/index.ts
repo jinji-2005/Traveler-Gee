@@ -1,3 +1,5 @@
+import type { TravelProviders } from "../providers/types.js";
+import { registerHotelRoutes } from "./hotels.js";
 import { WorkspaceConflictError } from "../trip/store.js";
 import { parseWorkspacePatch } from "./workspace-patch.js";
 import express, { type Express, type NextFunction, type Request, type Response } from "express";
@@ -24,9 +26,9 @@ export interface WebApp {
  * 组装 Web 服务：每个浏览器会话对应一个 Agent，事件通过 SSE 推送。
  * 只监听本机，密钥不进日志，模型 Key 不下发到浏览器。
  */
-export function createWebApp(options: { config: AppConfig }): WebApp {
+export function createWebApp(options: { config: AppConfig; providers?: TravelProviders }): WebApp {
   const { config } = options;
-  const manager = new SessionManager(config);
+  const manager = new SessionManager(config, options.providers);
   const app = express();
 
   app.disable("x-powered-by");
@@ -277,6 +279,8 @@ export function createWebApp(options: { config: AppConfig }): WebApp {
     if (sessionId) manager.remove(sessionId);
     res.json({ ok: true });
   });
+
+  registerHotelRoutes(app, manager);
 
   app.use("/api", (_req: Request, res: Response) => {
     res.status(404).json({ error: "接口不存在" });

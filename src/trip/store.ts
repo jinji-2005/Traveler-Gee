@@ -14,6 +14,9 @@ export type TripStoreEvent =
   | { type: "plan_selected"; planId: string }
   | { type: "workspace_updated"; revision: number; changed: Array<keyof TravelWorkspace> };
 
+/** 工作区中没有该住宿候选。 */
+export class HotelNotFoundError extends Error {}
+
 /** 客户端提交的旅行状态版本已过期。 */
 export class WorkspaceConflictError extends Error {
   constructor() {
@@ -42,7 +45,7 @@ export class TripPlanStore {
   selectHotel(hotelId: string, expectedRevision: number): TripPlan | undefined {
     if (expectedRevision !== this.revision) throw new WorkspaceConflictError();
     const hotel = this.hotelCandidates.find((candidate) => candidate.id === hotelId);
-    if (!hotel) throw new Error("酒店候选不存在，请先搜索");
+    if (!hotel) throw new HotelNotFoundError("酒店候选不存在，请先搜索");
     const active = this.selectedId ? this.plans.get(this.selectedId) : undefined;
     if (this.selectedHotel?.id === hotelId && (!active || active.hotel?.id === hotelId)) return active;
     this.selectedHotel = hotel;

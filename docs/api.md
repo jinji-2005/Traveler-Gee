@@ -18,3 +18,13 @@
 工作区快照的 `hotelCandidates` 状态由 Agent 的 `hotel_search` 更新。候选项包含 POI 标识、GCJ-02 坐标、行政区、地址、评分、最近地铁直线距离和样本通勤；缺失项为 `null`，`price:null`、`availability:"unknown"`。
 
 工作区包含 `selectedHotel`，未选择时为 `null`。选择会应用到当前方案的 `hotel`。交通响应中的 `days[].hotelAccess` 包含可用的 `departure` 和 `return`，使用 `hotel:<POI ID>` 表示住宿端点。订好的住宿时段保持原时间，固定活动不会被酒店选择替换。
+
+## 酒店
+
+| 方法与路径 | 请求 | 成功响应 |
+| --- | --- | --- |
+| GET `/api/sessions/:id/hotels` | 无 | `{revision,hotelCandidates,selectedHotel}` |
+| POST `/api/sessions/:id/hotels/search` | `{revision,query:{city?,area?,keyword?,citycode?,center?}}` | `{revision,hotels,areas,warnings}`，最多 3 家；`areas` 列出各行政区及对应候选 ID |
+| POST `/api/sessions/:id/hotels/select` | `{revision,hotelId}` | 完整工作区快照；有选中方案时重新计算首末接驳 |
+
+搜索与选择均可能返回 400、404 或 409；高德主查询失败返回 502，带可用的 `infocode`。地铁及分项路线查询失败时保留可用候选，并在 `warnings` 中说明。SSE 使用 `workspace_updated.changed` 的 `hotelCandidates` 与 `selectedHotel`。
