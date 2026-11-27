@@ -27,6 +27,11 @@ const els = {
   placePhotoAddr: document.getElementById("place-photo-addr"),
   placePhotoNote: document.getElementById("place-photo-note"),
   placePhotoClose: document.getElementById("place-photo-close"),
+  photoLightbox: document.getElementById("photo-lightbox"),
+  photoLightboxImg: document.getElementById("photo-lightbox-img"),
+  photoLightboxName: document.getElementById("photo-lightbox-name"),
+  photoLightboxNote: document.getElementById("photo-lightbox-note"),
+  photoLightboxClose: document.getElementById("photo-lightbox-close"),
 };
 
 const state = {
@@ -71,6 +76,8 @@ const state = {
   photoCache: new Map(),
   photoToken: 0,
   photoStop: null,
+  /** 当前卡片里展示的图片，供大图预览复用 */
+  photo: null,
 };
 
 const welcomeHTML = els.log.innerHTML;
@@ -433,6 +440,17 @@ function bindEvents() {
   });
 
   els.placePhotoClose.addEventListener("click", closePlacePhoto);
+  els.placePhotoImg.addEventListener("click", openPhotoLightbox);
+  els.photoLightboxClose.addEventListener("click", closePhotoLightbox);
+  els.photoLightbox.addEventListener("click", (event) => {
+    if (event.target === els.photoLightbox) closePhotoLightbox();
+  });
+  els.photoLightboxImg.addEventListener("error", () => {
+    els.photoLightboxNote.textContent = "图片加载失败，可能已被高德下架";
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && !els.photoLightbox.hidden) closePhotoLightbox();
+  });
   els.placePhotoImg.addEventListener("error", () => {
     els.placePhotoImg.hidden = true;
     els.placePhotoNote.textContent = "图片加载失败，可能已被高德下架";
@@ -1432,29 +1450,53 @@ function renderPhotoPanel(photo, error) {
   if (!els.placePhoto) return;
   els.placePhoto.classList.remove("is-loading");
   if (!photo) {
+    state.photo = null;
     els.placePhotoImg.hidden = true;
     els.placePhotoNote.textContent = error ?? "高德暂无该地点的图片";
     return;
   }
+  state.photo = photo;
   els.placePhotoName.textContent = photo.name;
   els.placePhotoAddr.textContent = photo.address ?? "";
   els.placePhotoImg.hidden = false;
   els.placePhotoImg.src = photo.photoUrl;
   els.placePhotoImg.alt = `${photo.name} 的图片`;
-  els.placePhotoNote.textContent =
-    photo.distanceMeters > 0
-      ? `距所选地点约 ${photo.distanceMeters} 米 · 图片来自高德`
-      : "图片来自高德";
+  els.placePhotoImg.title = "点击查看大图";
+  els.placePhotoNote.textContent = `${
+    photo.distanceMeters > 0 ? `距所选地点约 ${photo.distanceMeters} 米 · ` : ""
+  }图片来自高德 · 点击图片看大图`;
 }
 
 function closePlacePhoto() {
   if (!els.placePhoto) return;
   state.photoToken += 1;
   state.photoStop = null;
+  state.photo = null;
+  closePhotoLightbox();
   els.placePhoto.hidden = true;
   els.placePhoto.classList.remove("is-loading");
   els.placePhotoImg.removeAttribute("src");
   els.placePhotoImg.hidden = true;
+}
+
+/** 点卡片图片打开全屏大图；支持按钮、Esc、点遮罩关闭 */
+function openPhotoLightbox() {
+  const photo = state.photo;
+  if (!photo || !els.photoLightbox) return;
+  els.photoLightboxImg.src = photo.photoUrl;
+  els.photoLightboxImg.alt = `${photo.name} 大图`;
+  els.photoLightboxName.textContent = photo.name;
+  els.photoLightboxNote.textContent = photo.address ?? "";
+  els.photoLightbox.hidden = false;
+  document.body.classList.add("lightbox-open");
+  els.photoLightboxClose.focus();
+}
+
+function closePhotoLightbox() {
+  if (!els.photoLightbox || els.photoLightbox.hidden) return;
+  els.photoLightbox.hidden = true;
+  els.photoLightboxImg.removeAttribute("src");
+  document.body.classList.remove("lightbox-open");
 }
 
 /* ---------------- 地图 ---------------- */

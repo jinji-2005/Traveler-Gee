@@ -105,6 +105,18 @@
     </main>
 
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+    <div class="photo-lightbox" id="photo-lightbox" role="dialog" aria-modal="true" aria-label="地点大图" hidden>
+      <button class="photo-lightbox-close" id="photo-lightbox-close" type="button" aria-label="关闭大图">×</button>
+      <figure class="photo-lightbox-figure">
+        <img class="photo-lightbox-img" id="photo-lightbox-img" alt="" decoding="async" referrerpolicy="no-referrer" />
+        <figcaption>
+          <strong id="photo-lightbox-name"></strong>
+          <span id="photo-lightbox-note"></span>
+        </figcaption>
+      </figure>
+    </div>
+
     <script type="module" src="/app.js"></script>
   </body>
 </html>

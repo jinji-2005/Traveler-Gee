@@ -2186,3 +2186,115 @@ button {
     animation: none;
   }
 }
+
+.place-photo-img {
+  cursor: zoom-in;
+}
+
+/* ---------- 地点大图预览 ---------- */
+body.lightbox-open {
+  overflow: hidden;
+}
+
+.photo-lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 26px;
+  background: rgba(18, 16, 13, 0.78);
+  backdrop-filter: blur(3px);
+  animation: photo-fade 0.16s ease;
+}
+.photo-lightbox[hidden] {
+  display: none;
+}
+
+.photo-lightbox-figure {
+  margin: 0;
+  max-width: min(1080px, 94vw);
+  max-height: 90vh;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.photo-lightbox-img {
+  display: block;
+  max-width: 100%;
+  max-height: calc(90vh - 74px);
+  object-fit: contain;
+  border-radius: 10px;
+  background: #0d0c0a;
+  box-shadow: 0 24px 60px -24px rgba(0, 0, 0, 0.8);
+}
+.photo-lightbox-img:not([src]) {
+  display: none;
+}
+
+.photo-lightbox figcaption {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  color: var(--paper);
+}
+.photo-lightbox figcaption strong {
+  font-size: 14px;
+}
+.photo-lightbox figcaption span {
+  font-size: 12px;
+  color: rgba(246, 241, 231, 0.72);
+}
+.photo-lightbox figcaption span:empty {
+  display: none;
+}
+
+.photo-lightbox-close {
+  position: fixed;
+  top: 18px;
+  right: 22px;
+  z-index: 2;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.36);
+  background: rgba(255, 253, 248, 0.14);
+  color: #fff;
+  font-size: 22px;
+  line-height: 1;
+  display: grid;
+  place-items: center;
+}
+.photo-lightbox-close:hover {
+  background: rgba(255, 253, 248, 0.26);
+}
+
+@keyframes photo-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .photo-lightbox {
+    animation: none;
+  }
+}
+
+@media (max-width: 720px) {
+  .photo-lightbox {
+    padding: 12px;
+  }
+  .photo-lightbox-img {
+    max-height: calc(100vh - 116px);
+  }
+  .photo-lightbox-close {
+    top: 10px;
+    right: 12px;
+  }
+}
