@@ -14,7 +14,7 @@ export interface StationExit {
 
 /** 找到地铁站的站点 POI（排除「X号口」这类出入口 POI） */
 export async function findMetroStation(
-  amap: AmapClient,
+  amap: Pick<AmapClient, "searchAround" | "searchText">,
   name: string,
   city: string,
 ): Promise<PoiSummary | undefined> {
@@ -26,7 +26,7 @@ export async function findMetroStation(
 
 /** 列出站点周边所有带编号的出入口 */
 export async function listStationExits(
-  amap: AmapClient,
+  amap: Pick<AmapClient, "searchAround" | "searchText">,
   station: PoiSummary,
   radiusMeters = 900,
 ): Promise<StationExit[]> {
@@ -78,7 +78,7 @@ export interface MetroHub {
  * 只发一次周边搜索：结果里同时包含「XX地铁站」(150500) 和「XX地铁站N号口」(150501)。
  */
 export async function findMetroHubNear(
-  amap: AmapClient,
+  amap: Pick<AmapClient, "searchAround" | "searchText">,
   point: LngLat,
   radiusMeters = 1000,
 ): Promise<MetroHub | undefined> {
@@ -132,7 +132,7 @@ function collectExits(pois: PoiSummary[], stationLocation: LngLat): StationExit[
  * 找不到站点或出入口时返回 undefined，由调用方降级为只写站名。
  */
 export async function resolveNearestExit(
-  amap: AmapClient,
+  amap: Pick<AmapClient, "searchAround" | "searchText">,
   stationName: string,
   city: string,
   target: LngLat,

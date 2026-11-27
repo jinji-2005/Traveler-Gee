@@ -68,3 +68,33 @@ export interface TripPlanPatch {
   budgetYuan?: number | null;
   days?: TripPlanDraft["days"];
 }
+/** 用户明确给出的旅行需求，未知字段可省略。 */
+export interface TripRequirements {
+  destination?: string;
+  startDate?: string;
+  endDate?: string;
+  days?: number;
+  budgetYuan?: number;
+  travelers?: number;
+  interests?: string[];
+  transportPreference?: string;
+  hotelPreference?: string;
+  mustVisit?: string[];
+  notes?: string;
+}
+
+/** 可由用户收藏的地点。 */
+export interface SavedPlace {
+  id: string;
+  name: string;
+  location: LngLat;
+}
+
+/** 当前会话的旅行状态快照。 */
+export interface TravelWorkspace {
+  revision: number;
+  requirements: TripRequirements;
+  plans: TripPlan[];
+  activePlanId: string | null;
+  savedPlaces: SavedPlace[];
+}

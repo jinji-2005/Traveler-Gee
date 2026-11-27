@@ -70,7 +70,7 @@
 | 项目上下文 | `noContextFiles: true` | `AGENTS.md` 是给开发者看的，不应注入旅行 Agent 的上下文 |
 | 会话存储 | 默认 `inMemory` | 一个进程一个会话；持久化通过 `--persist` 显式开启 |
 | 高德接入 | REST 直连，不走 MCP | 需要自定义归一化、限流与结果裁剪；MCP 返回体积不可控 |
-| 限流 | 客户端全局串行队列 | 免费 Key 3 QPS，并发请求必然触发 `10021` |
+| 限流 | Web 应用共享客户端的串行队列 | 免费 Key 3 QPS，并发请求必然触发 `10021` |
 | 错误处理 | 抛 `AmapError`，由 Pi 转成工具错误 | 模型能看到错误原因并自我修正 |
 | 路线图渲染 | 后端自绘 SVG + `sharp` 合成 | 高德静态地图只支持一条 `paths`、标注样式不可控；自绘才能同时画多段不同样式、编号和换乘文字 |
 
@@ -123,14 +123,13 @@ Agent、对话上下文和 `TripPlanStore`，刷新页面只重连 SSE，不会�
 存储变更推给 SSE，前端渲染时间轴、地图和多方案标签页。
 每个会话最多保留 8 套方案，进程重启即清空；持久化留到后续版本。
 
-**网页编辑与 Agent 同步**：用户编辑走 `PATCH`，先经 `server/plan-patch.ts` 校验，
-再写回存储；每次写入 `revision` 递增，事件带上 `source`（`agent` / `user`）。
-服务层只对 `source="user"` 且版本未同步的变更，把方案快照作为
-`trip_plan_updated` 自定义消息注入会话（`deliverAs: "nextTurn"`，不触发推理），
-下一轮对话模型看到的就是最新版，不需要用户重复描述。
-Agent 运行期间拒绝编辑（409），避免和模型的写入互相覆盖。
+**网页编辑与 Agent 同步**：Workspace 维护旅行需求、收藏、方案与当前选中项。每轮通过 Pi 自定义消息注入最新快照，旧对话里的方案以快照为准。Agent 运行期间拒绝行程编辑（409）。
 
-### 5.3 Pi Skills
+### 5.3 Domain Skills
+
+启动时静态组合 `src/skills/*/SKILL.md`，注册现有 TypeBox 工具。景点、酒店和美食可复用地点工具。
+
+#### Pi Skills 扩展
 
 若需要「签证提醒」「行李清单」这类知识型能力，可在 `.pi/skills/` 下增加 skill，
 并在 `agent/session.ts` 把 `noSkills` 改为 `false`，同时加回 `noContextFiles` 的取舍评估。

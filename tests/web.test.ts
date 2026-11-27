@@ -204,3 +204,24 @@ test("Web 服务：未知方案的路线接口返回 404", async () => {
     server.close();
   }
 });
+
+test("Web 工作区拒绝陈旧版本并保留最新旅行需求", async () => {
+  const server = await startTestServer();
+  try {
+    const created = await fetch(server.base + "/api/sessions", { method: "POST" });
+    const { sessionId } = await created.json() as { sessionId: string };
+    const url = server.base + "/api/sessions/" + sessionId + "/workspace";
+    const update = () => fetch(url, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ revision: 0, requirements: { destination: "上海" } }),
+    });
+    assert.equal((await update()).status, 200);
+    assert.equal((await update()).status, 409);
+    const state = await (await fetch(url)).json() as { revision: number; requirements: object };
+    assert.equal(state.revision, 1);
+    assert.deepEqual(state.requirements, { destination: "上海" });
+  } finally {
+    server.close();
+  }
+});

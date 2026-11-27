@@ -2,13 +2,13 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join, relative } from "node:path";
 import { defineTool } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import type { AmapClient } from "../amap/client.js";
+import type { MapProvider } from "../providers/types.js";
 import { parseLngLat } from "../amap/normalize.js";
 import type { LngLat } from "../amap/types.js";
 import { jsonResult } from "./result.js";
 
 export interface StaticMapToolDeps {
-  amap: AmapClient;
+  amap: MapProvider;
   dataDir: string;
   projectRoot: string;
 }

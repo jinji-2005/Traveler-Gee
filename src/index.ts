@@ -33,7 +33,7 @@ function attachPrinter(session: AgentSession): () => void {
   });
 }
 
-async function runPrompt(session: AgentSession, prompt: string): Promise<void> {
+async function runPrompt(session: TravelSession, prompt: string): Promise<void> {
   try {
     await session.prompt(prompt);
     stdout.write("\n");
@@ -83,7 +83,7 @@ async function runRepl(persistSession: boolean): Promise<void> {
         continue;
       }
 
-      await runPrompt(travel.session, input);
+      await runPrompt(travel, input);
     }
   } finally {
     rl.close();
@@ -126,7 +126,7 @@ async function main(): Promise<void> {
     const travel = await startSession({ persistSession });
     const unsubscribe = attachPrinter(travel.session);
     try {
-      await runPrompt(travel.session, text);
+      await runPrompt(travel, text);
     } finally {
       unsubscribe();
       travel.dispose();

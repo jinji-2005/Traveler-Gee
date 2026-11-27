@@ -1,9 +1,9 @@
 import { defineTool } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import type { AmapClient } from "../amap/client.js";
+import type { PlaceProvider } from "../providers/types.js";
 import { jsonResult } from "./result.js";
 
-export function createPoiDetailTool(amap: AmapClient) {
+export function createPoiDetailTool(amap: PlaceProvider) {
   return defineTool({
     name: "amap_poi_detail",
     label: "POI 详情",

@@ -1,10 +1,10 @@
 import { defineTool } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import type { AmapClient } from "../amap/client.js";
+import type { PlaceProvider } from "../providers/types.js";
 import { categoryToType, poiCategorySchema } from "./poi-categories.js";
 import { jsonResult } from "./result.js";
 
-export function createSearchPoiTool(amap: AmapClient) {
+export function createSearchPoiTool(amap: PlaceProvider) {
   return defineTool({
     name: "amap_search_poi",
     label: "关键字搜索地点",

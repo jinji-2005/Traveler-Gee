@@ -2,7 +2,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join, relative } from "node:path";
 import { defineTool } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import type { AmapClient } from "../amap/client.js";
+import type { TravelProviders } from "../providers/types.js";
 import { findMetroHubNear, shortStationName } from "../amap/metro.js";
 import { parseLngLat } from "../amap/normalize.js";
 import type { LngLat } from "../amap/types.js";
@@ -19,14 +19,14 @@ const MIN_OUTPUT_WIDTH = 600;
 const MAX_OUTPUT_WIDTH = 2048;
 
 export interface RouteMapToolDeps {
-  amap: AmapClient;
+  amap: TravelProviders;
   dataDir: string;
   projectRoot: string;
   tripStore: TripPlanStore;
 }
 
 interface BuildLegContext {
-  amap: AmapClient;
+  amap: TravelProviders;
   stops: MapStop[];
   index: number;
   mode: "auto" | "walking" | "transit";
@@ -39,7 +39,7 @@ function clamp(value: number, min: number, max: number): number {
 }
 
 async function buildWalkingLeg(
-  amap: AmapClient,
+  amap: TravelProviders,
   from: MapStop,
   to: MapStop,
   index: number,

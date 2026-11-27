@@ -41,6 +41,18 @@ test("会话装配出完整的工具集", async () => {
     assert.equal(travel.tools.length, EXPECTED_TOOLS.length);
     assert.deepEqual(travel.session.getActiveToolNames().sort(), EXPECTED_TOOLS);
     assert.match(travel.session.systemPrompt, /行迹/);
+    const first = travel.tripStore.save({ title: "甲", days: [] });
+    const second = travel.tripStore.save({ title: "乙", days: [] });
+    travel.tripStore.update(second.id, { title: "乙已编辑" });
+    travel.tripStore.select(second.id);
+    let context = "";
+    travel.session.sendCustomMessage = async (message) => { context = String(message.content); };
+    travel.session.prompt = async () => {
+      assert.ok(context.includes(first.id));
+      assert.ok(context.includes('"activePlanId":"' + second.id + '"'));
+      assert.ok(context.includes("乙已编辑"));
+    };
+    await travel.prompt("调整当前方案");
   } finally {
     travel.dispose();
   }

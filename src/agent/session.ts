@@ -1,3 +1,4 @@
+import { buildTravelContext } from "./context.js";
 import {
   createAgentSession,
   DefaultResourceLoader,
@@ -6,15 +7,17 @@ import {
   type AgentSession,
   type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
-import { AmapClient } from "../amap/client.js";
+import { createTravelProviders } from "../providers/index.js";
+import type { TravelProviders } from "../providers/types.js";
 import { loadAppConfig, type AppConfig } from "../config.js";
-import { createAmapTools } from "../tools/index.js";
+import { createTravelTools, loadSkillInstructions } from "../skills/index.js";
 import { TripPlanStore } from "../trip/store.js";
 import { createModelRuntime, resolveModel } from "./model.js";
 import { TRAVEL_AGENT_SYSTEM_PROMPT } from "./system-prompt.js";
 
 export interface CreateTravelSessionOptions {
   config?: AppConfig;
+  providers?: TravelProviders;
   /** 是否把会话持久化到 Pi 的 session 目录，默认内存态 */
   persistSession?: boolean;
   /** 覆盖系统提示词，仅供实验对比使用 */
@@ -26,9 +29,10 @@ export interface CreateTravelSessionOptions {
 export interface TravelSession {
   session: AgentSession;
   config: AppConfig;
-  amap: AmapClient;
+  amap: TravelProviders;
   tools: ToolDefinition[];
   tripStore: TripPlanStore;
+  prompt(text: string): Promise<void>;
   dispose(): void;
 }
 
@@ -44,14 +48,9 @@ export async function createTravelSession(
   const config = options.config ?? loadAppConfig();
   const tripStore = options.tripStore ?? new TripPlanStore();
 
-  const amap = new AmapClient({
-    key: config.amap.key,
-    baseUrl: config.amap.baseUrl,
-    qps: config.amap.qps,
-    timeoutMs: config.amap.timeoutMs,
-  });
+  const amap = options.providers ?? createTravelProviders(config);
 
-  const tools = createAmapTools({
+  const tools = createTravelTools({
     amap,
     dataDir: config.dataDir,
     projectRoot: config.projectRoot,
@@ -63,6 +62,8 @@ export async function createTravelSession(
 
   // 运行期 Agent 只使用本项目的旅行提示词与工具，不加载编码类技能和 AGENTS.md，
   // 保证行为可复现。需要引入 Pi skills 时，把 noSkills 改为 false 即可。
+  const systemPrompt = options.systemPrompt ??
+    [TRAVEL_AGENT_SYSTEM_PROMPT, loadSkillInstructions(config.projectRoot)].join("\n\n");
   const resourceLoader = new DefaultResourceLoader({
     cwd: config.projectRoot,
     agentDir: getAgentDir(),
@@ -71,7 +72,7 @@ export async function createTravelSession(
     noPromptTemplates: true,
     noThemes: true,
     noContextFiles: true,
-    systemPromptOverride: () => options.systemPrompt ?? TRAVEL_AGENT_SYSTEM_PROMPT,
+    systemPromptOverride: () => systemPrompt,
     appendSystemPromptOverride: () => [],
   });
   await resourceLoader.reload();
@@ -97,6 +98,14 @@ export async function createTravelSession(
     amap,
     tools,
     tripStore,
+    async prompt(text) {
+      await session.sendCustomMessage({
+        customType: "travel_workspace",
+        display: false,
+        content: buildTravelContext(tripStore.snapshot()),
+      }, { deliverAs: "nextTurn" });
+      await session.prompt(text);
+    },
     dispose: () => session.dispose(),
   };
 }
