@@ -6,6 +6,7 @@ import type {
   RouteMode,
   RoutePlan,
   RouteStep,
+  StationGate,
   TransitLeg,
   TransitLegMode,
   WeatherDay,
@@ -110,6 +111,7 @@ export function normalizeRegeocode(raw: unknown, fallback: LngLat): AddressCompo
     township: asText(component["township"]),
     street: asText(component["street"]),
     adcode: asText(component["adcode"]),
+    citycode: asText(component["citycode"]),
   };
 }
 
@@ -178,19 +180,30 @@ export function normalizePathRoute(container: unknown, mode: PathMode): RoutePla
     durationSeconds,
     polyline: mergePolylines(steps.map((step) => step.polyline)) || (asText(path["polyline"]) ?? ""),
     steps: steps.length > 0 ? steps : undefined,
+    // 驾车接口顺带给出打车预估费用，前端「打车」标签直接用
+    costYuan: asNumber(asObject(container)["taxi_cost"]),
   };
 }
 
-function toLegMode(lineName: string): TransitLegMode {
-  if (lineName.includes("地铁")) return "subway";
-  if (lineName.includes("火车") || lineName.includes("高铁") || lineName.includes("动车")) return "railway";
+/**
+ * 判断一条 busline 是地铁还是公交。优先看高德的 type（「地铁线路」/「普通公交线路」）；
+ * 只看名称会把「85路(…--陆家嘴地铁站)」这种终点是地铁站的公交误判成地铁。
+ */
+function toLegMode(rawLine: unknown): TransitLegMode {
+  const line = asObject(rawLine);
+  const type = asText(line["type"]) ?? "";
+  const name = asText(line["name"]) ?? "";
+  if (type.includes("地铁") || type.includes("轨道")) return "subway";
+  if (type) return "bus";
+  if (/^(地铁|轨道交通)/.test(name)) return "subway";
   return "bus";
 }
 
 /**
  * 从多个公交方案中挑最优：
- * 1) 地铁段数量多者优先；2) 同等条件下耗时短者优先。
+ * 1) 含地铁段的方案优先；2) 同等条件下耗时短者优先。
  * 高德默认把最短步行/最少换乘等不同策略混在列表里，transits[0] 经常是公交而非地铁。
+ * 不按地铁段「数量」打分——那会偏向换乘更多的方案。
  */
 export function pickBestTransit(transitsValue: unknown): unknown {
   const transits = asArray(transitsValue);
@@ -199,20 +212,26 @@ export function pickBestTransit(transitsValue: unknown): unknown {
   for (const item of transits) {
     const transit = asObject(item);
     const duration = asNumber(transit["duration"]) ?? Number.MAX_SAFE_INTEGER;
-    let metroLegs = 0;
-    for (const segment of asArray(transit["segments"])) {
-      for (const line of asArray(asObject(asObject(segment)["bus"])["buslines"])) {
-        const name = asText(asObject(line)["name"]) ?? "";
-        if (name.includes("地铁")) metroLegs += 1;
-      }
-    }
-    const score = metroLegs * 1_000_000 - duration;
+    const hasMetro = asArray(transit["segments"]).some((segment) => {
+      const line = asArray(asObject(asObject(segment)["bus"])["buslines"])[0];
+      return line !== undefined && toLegMode(line) === "subway";
+    });
+    const score = (hasMetro ? 1_000_000 : 0) - duration;
     if (score > bestScore) {
       bestScore = score;
       best = item;
     }
   }
   return best;
+}
+
+/** 地铁出入口：高德给的是 { name: "3号口", location }，缺名称时视为没有 */
+function normalizeGate(raw: unknown): StationGate | undefined {
+  const gate = asObject(raw);
+  const name = asText(gate["name"]);
+  // 高德有时只给「出入口」而没有编号，这种标在图上没有信息量
+  if (!name || !/[0-9A-Za-z]/.test(name)) return undefined;
+  return { name, location: parseLngLat(gate["location"]) };
 }
 
 export function normalizeTransit(raw: unknown): RoutePlan | undefined {
@@ -230,27 +249,32 @@ export function normalizeTransit(raw: unknown): RoutePlan | undefined {
     const walking = asObject(segment["walking"]);
     const walkingDistance = asNumber(walking["distance"]);
     if (walkingDistance !== undefined && walkingDistance > 0) {
+      const walkPolyline =
+        asText(walking["polyline"]) ??
+        mergePolylines(asArray(walking["steps"]).map((step) => asText(asObject(step)["polyline"])));
       legs.push({
         mode: "walk",
         description: `步行 ${Math.round(walkingDistance)} 米`,
         distanceMeters: walkingDistance,
         durationSeconds: asNumber(walking["duration"]),
+        polyline: walkPolyline || undefined,
       });
-      polylines.push(
-        asText(walking["polyline"]) ??
-          mergePolylines(
-            asArray(walking["steps"]).map((step) => asText(asObject(step)["polyline"])),
-          ),
-      );
+      polylines.push(walkPolyline);
     }
 
-    for (const rawLine of asArray(asObject(segment["bus"])["buslines"])) {
+    // 高德一个 segment 里可能给出多条可替代的 busline，只取第一条，否则会画出平行的重复线路
+    const rawLine = asArray(asObject(segment["bus"])["buslines"])[0];
+    if (rawLine !== undefined) {
       const line = asObject(rawLine);
       const lineName = asText(line["name"]) ?? "公交线路";
-      const fromStop = asText(asObject(line["departure_stop"])["name"]);
-      const toStop = asText(asObject(line["arrival_stop"])["name"]);
+      const departure = asObject(line["departure_stop"]);
+      const arrival = asObject(line["arrival_stop"]);
+      const fromStop = asText(departure["name"]);
+      const toStop = asText(arrival["name"]);
+      const mode = toLegMode(line);
+      const polyline = asText(line["polyline"]) ?? "";
       legs.push({
-        mode: toLegMode(lineName),
+        mode,
         description: `${lineName}：${fromStop ?? "上车站"} → ${toStop ?? "下车站"}`,
         distanceMeters: asNumber(line["distance"]),
         durationSeconds: asNumber(line["duration"]),
@@ -258,15 +282,22 @@ export function normalizeTransit(raw: unknown): RoutePlan | undefined {
         fromStop,
         toStop,
         stopCount: asNumber(line["via_num"]),
+        polyline: polyline || undefined,
+        fromLocation: parseLngLat(departure["location"]),
+        toLocation: parseLngLat(arrival["location"]),
+        entrance: mode === "subway" ? normalizeGate(segment["entrance"]) : undefined,
+        exit: mode === "subway" ? normalizeGate(segment["exit"]) : undefined,
       });
-      polylines.push(asText(line["polyline"]) ?? "");
+      polylines.push(polyline);
     }
 
     const railway = asObject(segment["railway"]);
     const railwayName = asText(railway["name"]);
     if (railwayName) {
-      const fromStop = asText(asObject(railway["departure_stop"])["name"]);
-      const toStop = asText(asObject(railway["arrival_stop"])["name"]);
+      const departure = asObject(railway["departure_stop"]);
+      const arrival = asObject(railway["arrival_stop"]);
+      const fromStop = asText(departure["name"]);
+      const toStop = asText(arrival["name"]);
       legs.push({
         mode: "railway",
         description: `${railwayName}：${fromStop ?? "出发站"} → ${toStop ?? "到达站"}`,
@@ -275,6 +306,10 @@ export function normalizeTransit(raw: unknown): RoutePlan | undefined {
         lineName: railwayName,
         fromStop,
         toStop,
+        polyline: asText(railway["polyline"]),
+        fromLocation: parseLngLat(departure["location"]),
+        toLocation: parseLngLat(arrival["location"]),
+        trip: asText(railway["trip"]),
       });
       polylines.push(asText(railway["polyline"]) ?? "");
     }

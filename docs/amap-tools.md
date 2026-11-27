@@ -15,7 +15,7 @@
 | `amap_plan_route` | 路径规划 | `origin`, `destination`, `mode`, `city?`, `cityd?` | 算距离、耗时、换乘 |
 | `amap_weather` | 天气预报 | `city` | 排行程前看天气 |
 | `amap_static_map` | 生成地图 PNG | `center?`, `markers?`, `path?`, `zoom?`, `width?`, `height?` | 给方案配一张行程图 |
-| `trip_save_plan` | 保存结构化行程（本地工具，非高德接口） | `planId?`, `title`, `summary?`, `days[]` | 方案定稿后写入网页，用于时间轴、地图与方案对比 |
+| `trip_save_plan` | 保存结构化行程（本地工具，非高德接口） | `planId?`, `title`, `summary?`, `city?`, `days[]` | 方案定稿后写入网页，用于时间轴、地图与方案对比 |
 | `trip_render_map` | 渲染一天的完整路线图（本地工具，底层调用高德） | `planId?`/`stops`, `day?`, `city?`, `mode?`, `width?` | 方案定稿后出一张主图，标注线路、站点与出入口 |
 
 `category` 取值：`any` `hotel` `restaurant` `attraction` `subway` `shopping`
@@ -185,10 +185,14 @@
 | `planId` | string | 否 | 覆盖更新已有方案时必填；新建方案省略 |
 | `title` | string | 是 | 方案标题，≤ 60 字 |
 | `summary` | string | 否 | 一句话概括，≤ 240 字 |
+| `city` | string | 否 | 行程主城市 citycode（如上海 `021`），网页地图规划地铁/公交时使用；传城市名会报错 |
 | `days` | array | 是 | 1–7 天，每天 `{ label, date?, stops[] }` |
-| `days[].stops` | array | 是 | 每天 1–15 个，`{ time, name, location, kind?, stayMinutes?, note? }` |
+| `days[].stops` | array | 是 | 每天 1–15 个，`{ time, name, location, kind?, stayMinutes?, arriveBy?, note? }` |
 
 `kind` 取值：`start` `sight` `food` `hotel` `transport` `other`（默认 `sight`）。
+
+`arriveBy`（从上一站到本站的交通方式）取值：`walking` `bicycling` `subway` `bus` `taxi` `driving` `railway`。
+第一站传了也会被忽略；缺省时网页按直线距离推断（≤1.5 km 步行，否则有 `city` 走地铁、没有则打车），图上用虚线边框标签提示「推断」。
 
 返回：
 

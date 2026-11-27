@@ -31,6 +31,8 @@ export interface AddressComponent {
   township?: string;
   street?: string;
   adcode?: string;
+  /** 公交/地铁规划需要的城市编码，如上海 021 */
+  citycode?: string;
 }
 
 export interface PoiSummary {
@@ -69,6 +71,21 @@ export interface TransitLeg {
   fromStop?: string;
   toStop?: string;
   stopCount?: number;
+  /** 本段自己的折线，前端按段着色 */
+  polyline?: string;
+  fromLocation?: LngLat;
+  toLocation?: LngLat;
+  /** 地铁段高德给出的进站口 / 出站口，如「3号口」 */
+  entrance?: StationGate;
+  exit?: StationGate;
+  /** 火车车次，如 G7311 */
+  trip?: string;
+}
+
+/** 地铁站出入口 */
+export interface StationGate {
+  name: string;
+  location?: LngLat;
 }
 
 export interface RoutePlan {

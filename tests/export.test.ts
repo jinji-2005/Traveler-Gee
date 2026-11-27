@@ -35,9 +35,13 @@ const LEGS: PlanLegsResponse = {
           fromStopId: "s1",
           toStopId: "s2",
           mode: "walking",
+          inferred: false,
           distanceMeters: 1100,
           durationSeconds: 900,
           polyline: "121.484,31.237;121.49,31.239",
+          segments: [
+            { mode: "walk", polyline: "121.484,31.237;121.49,31.239", distanceMeters: 1100, durationSeconds: 900 },
+          ],
         },
       ],
     },

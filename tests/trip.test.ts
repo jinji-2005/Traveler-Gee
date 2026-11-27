@@ -154,3 +154,27 @@ test("工具保存后写入存储", async () => {
   assert.equal(details.stopCount, 1);
   assert.equal(store.get(details.planId)?.title, "工具写入");
 });
+test("工具保存 city 与 arriveBy；第一站的 arriveBy 被忽略，city 传城市名报错", async () => {
+  const store = new TripPlanStore();
+  const tool = createTripPlanTool(store);
+  const days = [
+    {
+      label: "第一天",
+      stops: [
+        { time: "09:00", name: "甲地", location: "121.4,31.2", arriveBy: "taxi" as const },
+        { time: "10:00", name: "乙地", location: "121.5,31.2", arriveBy: "subway" as const },
+      ],
+    },
+  ];
+
+  const result = await tool.execute("call-4", { title: "带交通", city: "021", days }, undefined, undefined, {} as never);
+  const plan = store.get((result.details as { planId: string }).planId);
+  assert.equal(plan?.city, "021");
+  assert.equal(plan?.days[0]?.stops[0]?.arriveBy, undefined);
+  assert.equal(plan?.days[0]?.stops[1]?.arriveBy, "subway");
+
+  await assert.rejects(
+    tool.execute("call-5", { title: "城市名", city: "上海", days }, undefined, undefined, {} as never),
+    /citycode/,
+  );
+});
