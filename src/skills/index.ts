@@ -1,3 +1,7 @@
+import { createRecordRequirementsTool } from "./itinerary/requirements.js";
+import { createHotelSearchTool, createHotelSelectTool } from "./hotel/tools.js";
+import { createInspectPlanTool } from "./itinerary/inspect.js";
+import type { PlanningRoutes } from "../planning/route.js";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
@@ -19,6 +23,8 @@ export interface AmapToolDeps {
   dataDir: string;
   projectRoot: string;
   tripStore: TripPlanStore;
+  planning?: PlanningRoutes;
+  requirePlanApproval?: boolean;
 }
 
 /**
@@ -39,8 +45,14 @@ export function createTravelTools(deps: AmapToolDeps): ToolDefinition[] {
   ];
   return [
     ...destination,
+    createHotelSearchTool(deps.amap, deps.tripStore),
     ...transportation,
-    createTripPlanTool(deps.tripStore),
+    createTripPlanTool(deps.tripStore, deps.planning, deps.requirePlanApproval),
+    createRecordRequirementsTool(deps.tripStore),
+    ...(deps.planning ? [
+      createInspectPlanTool(deps.tripStore, deps.planning),
+      createHotelSelectTool(deps.tripStore, deps.planning),
+    ] : []),
     createWeatherTool(deps.amap),
   ];
 }

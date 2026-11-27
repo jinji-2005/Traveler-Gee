@@ -1,11 +1,11 @@
 # 交通与地图
 
-- **算路线**：用 amap_plan_route 计算真实路线。市内优先 transit（地铁）和 walking，跨区或带行李考虑 driving。
-- **出图**：方案定稿后调用 trip_render_map（传 planId + day，或直接传 stops），生成当天的一张完整路线图。图上会自动标注步行/地铁路段、线路名、上车站与下车站、最近出入口，不要为单个地点单独出图，细节由前端按需放大。
-- 坐标格式统一为「经度,纬度」，坐标系是 GCJ-02，不要和 GPS 坐标混用。
+- **算路线**：完整行程交给 trip_save_plan 查询相邻交通段，带上 citycode 及用户要求的交通方式；仅回答单独交通问题或比较方式时直接用 amap_plan_route。
+- **出图**：定稿后调用 trip_render_map。默认使用当前选中方案，也可按完整标题指定 target，使用 day 选择当天标签或天序。临时路线用 stops，并可指定 mode 与 city。
+- **传递坐标**：将地点工具返回的 GCJ-02 坐标按「经度,纬度」传给 amap_plan_route 的 origin 和 destination，或填入行程工具的 stops[].location。遇到 GPS 等其他坐标系先核实。
 - 不要把两点用直线连起来冒充路线；距离和耗时必须来自 amap_plan_route。
 - 公交/地铁规划必须传 city，值是 citycode（例如上海是 021），不是城市名。
-- 路径规划返回的 polyline 可以直接作为 amap_static_map 的 path 参数，用来画真实路线。
-- trip_render_map 的 city 必须是 citycode（例如上海 021），有公交/地铁段时不传会降级为步行；它只为地铁段标注「几号口」，公交站不会。
+- 路径规划返回的 polyline 仅用于制图，可作为 amap_static_map 的 path 参数。对用户说明站点、线路、步行距离和预计耗时，路线位置交给地图展示。
+- 临时路线的 city 必须是 citycode（例如上海 021），有公交/地铁段时不传会降级为步行；它只为地铁段标注「几号口」，公交站不会。
 - 一张图只放一天的行程，最多 12 个停留点；超过就拆图。不要为每个停留点单独出图。
 - 不要在回答里粘贴服务器文件路径（如 /Users/.../data/route-*.png）；要提及时说「已生成路线图，可在网页查看」，路径由程序处理。

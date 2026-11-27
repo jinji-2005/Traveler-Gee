@@ -18,6 +18,7 @@ export interface AmapConfig {
   /** 每秒请求数上限，免费个人 Key 默认 3 */
   qps: number;
   timeoutMs: number;
+  turnRequestLimit?: number;
 }
 
 export interface LlmConfig {
@@ -103,6 +104,7 @@ export function loadAppConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     projectRoot: PROJECT_ROOT,
     dataDir: resolve(PROJECT_ROOT, readTrimmed(env, "DATA_DIR") ?? "data"),
     amap: {
+      turnRequestLimit: readPositiveInt(env, "AMAP_TURN_REQUEST_LIMIT", 48),
       key: amapKey,
       baseUrl: readTrimmed(env, "AMAP_BASE_URL") ?? "https://restapi.amap.com",
       qps: readPositiveInt(env, "AMAP_QPS", 3),

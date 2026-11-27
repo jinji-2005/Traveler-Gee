@@ -1,3 +1,5 @@
+import { withAmapTurnBudget } from "../amap/request-budget.js";
+import { PlanningRoutes } from "../planning/route.js";
 import { buildTravelContext } from "./context.js";
 import {
   createAgentSession,
@@ -24,6 +26,7 @@ export interface CreateTravelSessionOptions {
   systemPrompt?: string;
   /** 复用外部行程存储（Web 服务层需要订阅变更），默认内部新建 */
   tripStore?: TripPlanStore;
+  requirePlanApproval?: boolean;
 }
 
 export interface TravelSession {
@@ -32,7 +35,8 @@ export interface TravelSession {
   amap: TravelProviders;
   tools: ToolDefinition[];
   tripStore: TripPlanStore;
-  prompt(text: string): Promise<void>;
+  planning: PlanningRoutes;
+  prompt(text: string, signal?: AbortSignal): Promise<void>;
   dispose(): void;
 }
 
@@ -50,11 +54,14 @@ export async function createTravelSession(
 
   const amap = options.providers ?? createTravelProviders(config);
 
+  const planning = new PlanningRoutes(amap, tripStore);
   const tools = createTravelTools({
     amap,
     dataDir: config.dataDir,
     projectRoot: config.projectRoot,
     tripStore,
+    planning,
+    requirePlanApproval: options.requirePlanApproval,
   });
 
   const modelRuntime = await createModelRuntime(config);
@@ -98,13 +105,16 @@ export async function createTravelSession(
     amap,
     tools,
     tripStore,
-    async prompt(text) {
+    planning,
+    async prompt(text, signal) {
+      signal?.throwIfAborted();
       await session.sendCustomMessage({
         customType: "travel_workspace",
         display: false,
         content: buildTravelContext(tripStore.snapshot()),
       }, { deliverAs: "nextTurn" });
-      await session.prompt(text);
+      signal?.throwIfAborted();
+      await withAmapTurnBudget(config.amap.turnRequestLimit ?? 48, () => session.prompt(text));
     },
     dispose: () => session.dispose(),
   };

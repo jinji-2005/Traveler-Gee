@@ -5,12 +5,16 @@ import { Type } from "typebox";
 import type { TravelProviders } from "../providers/types.js";
 import { findMetroHubNear, shortStationName } from "../amap/metro.js";
 import { parseLngLat } from "../amap/normalize.js";
-import type { LngLat } from "../amap/types.js";
+import { randomUUID } from "node:crypto";
+import type { PlanningRoutes } from "../planning/route.js";
+import { toMapLegs } from "../render/plan-legs.js";
+import type { TripDay } from "../trip/types.js";
 import { fitViewport } from "../render/projection.js";
 import { renderRouteMap, type MapLeg, type MapStop } from "../render/route-map.js";
 import type { TripPlanStore } from "../trip/store.js";
 import { distanceMeters, parsePolyline } from "../utils/geo.js";
 import { jsonResult } from "./result.js";
+import { planTargetSchema, resolvePlanTarget } from "./plan-target.js";
 
 const MAX_STOPS = 12;
 /** auto 模式下，直线距离小于该值优先步行（1.5 公里内步行通常比地铁门到门更快） */
@@ -23,6 +27,7 @@ export interface RouteMapToolDeps {
   dataDir: string;
   projectRoot: string;
   tripStore: TripPlanStore;
+  planning?: PlanningRoutes;
 }
 
 interface BuildLegContext {
@@ -205,9 +210,7 @@ export function createRouteMapTool(deps: RouteMapToolDeps) {
     description:
       "把一天的行程渲染成一张完整的路线图：按顺序编号的停留点、步行段（虚线）、公交/地铁段（实线），并在每段上标注线路名、上车站到站和最近出入口（如「地铁10号线 南京东路3号口 → 豫园1号口」）。方案确定后调用一次即可，不要为单个地点单独出图；细节图由前端按需放大。",
     parameters: Type.Object({
-      planId: Type.Optional(
-        Type.String({ description: "trip_save_plan 返回的方案 id；与 stops 二选一" }),
-      ),
+      target: Type.Optional(planTargetSchema),
       day: Type.Optional(
         Type.String({ description: "方案中的某一天：标签（如「第一天」）或从 1 开始的序号，默认第一天" }),
       ),
@@ -218,15 +221,15 @@ export function createRouteMapTool(deps: RouteMapToolDeps) {
             location: Type.String({ description: "坐标「经度,纬度」" }),
             time: Type.Optional(Type.String({ description: "到达时间 HH:mm" })),
           }),
-          { description: "直接给出一组按顺序的停留点；与 planId 二选一" },
+          { description: "临时路线的停留点；与 target 二选一，两者均省略时使用当前选中方案" },
         ),
       ),
       city: Type.Optional(
-        Type.String({ description: "公交/地铁规划所需的 citycode，如上海「021」；有公交段时必填" }),
+        Type.String({ description: "临时 stops 公交/地铁规划所需的 citycode，如上海「021」；有公交段时必填" }),
       ),
       mode: Type.Optional(
         Type.Union([Type.Literal("auto"), Type.Literal("walking"), Type.Literal("transit")], {
-          description: "auto 时 1.2 公里内步行、超出走公交/地铁，默认 auto",
+          description: "临时 stops 的 auto 模式在 1.5 公里内步行、超出走公交/地铁，默认 auto",
           default: "auto",
         }),
       ),
@@ -240,21 +243,29 @@ export function createRouteMapTool(deps: RouteMapToolDeps) {
       showLegLabels: Type.Optional(
         Type.Boolean({ description: "是否显示每段的线路与耗时标签，默认 true", default: true }),
       ),
-    }),
-    async execute(_toolCallId, params) {
+    }, { additionalProperties: false }),
+    async execute(_toolCallId, params, signal) {
       const warnings: string[] = [];
       let stops: MapStop[] = [];
       let title = params.title;
+      let sharedLegs: MapLeg[] | undefined;
 
-      if (params.planId) {
-        const plan = deps.tripStore.get(params.planId);
-        if (!plan) throw new Error(`方案 ${params.planId} 不存在，请先调用 trip_save_plan`);
+      if (params.target && params.stops) throw new Error("请选择已保存的方案或提供临时停留点");
+      if (!params.stops) {
+        const plan = resolvePlanTarget(deps.tripStore, params.target ?? "current");
         const day = resolveDay(plan.days, params.day);
         stops = day.stops.map((stop) => ({
           name: stop.name,
           time: stop.time,
           location: stop.location,
         }));
+        const shared = await deps.planning?.routes(plan, signal);
+        if (shared) {
+          const legs = shared.days[plan.days.indexOf(day)]?.legs ?? [];
+          sharedLegs = toMapLegs(day, legs);
+          warnings.push(...legs.flatMap((leg) => leg.error ? [leg.error] : []));
+          if (shared.truncated) warnings.push("路线达到查询上限，部分路段未绘制");
+        }
         title = title ?? `${plan.title} · ${day.label}`;
       } else if (params.stops && params.stops.length > 0) {
         stops = params.stops.map((stop, index) => {
@@ -263,7 +274,7 @@ export function createRouteMapTool(deps: RouteMapToolDeps) {
           return { name: stop.name, time: stop.time, location };
         });
       } else {
-        throw new Error("需要提供 planId（已保存的方案）或 stops（临时路线）");
+        throw new Error("请至少提供 2 个临时停留点");
       }
 
       if (stops.length < 2) throw new Error("至少需要 2 个停留点才能画路线");
@@ -271,8 +282,9 @@ export function createRouteMapTool(deps: RouteMapToolDeps) {
         throw new Error(`停留点最多 ${MAX_STOPS} 个，超出的请拆到另一天或分多张图`);
       }
 
-      const legs: MapLeg[] = [];
-      for (let index = 0; index < stops.length - 1; index += 1) {
+      const legs = sharedLegs ?? [];
+      for (let index = 0; !sharedLegs && index < stops.length - 1; index += 1) {
+        signal?.throwIfAborted();
         legs.push(
           await buildLeg({
             amap: deps.amap,
@@ -312,11 +324,11 @@ export function createRouteMapTool(deps: RouteMapToolDeps) {
       });
 
       await mkdir(deps.dataDir, { recursive: true });
-      const absolutePath = join(deps.dataDir, `route-${Date.now()}.png`);
+      const absolutePath = join(deps.dataDir, `route-${randomUUID()}.png`);
+      signal?.throwIfAborted();
       await writeFile(absolutePath, png);
 
-      return jsonResult({
-        filePath: relative(deps.projectRoot, absolutePath),
+      const summary = {
         title: title ?? "行程路线图",
         imageWidth: viewport.width * viewport.scale,
         imageHeight: viewport.height * viewport.scale,
@@ -338,15 +350,16 @@ export function createRouteMapTool(deps: RouteMapToolDeps) {
         })),
         warnings,
         notice: "底图版权归高德所有，请保留水印；图中耗时来自实时路网，营业信息以现场为准。",
-      });
+      };
+      return jsonResult({ ...summary, filePath: relative(deps.projectRoot, absolutePath) }, summary);
     },
   });
 }
 
 function resolveDay(
-  days: Array<{ label: string; stops: Array<{ name: string; time: string; location: LngLat }> }>,
+  days: TripDay[],
   selector: string | undefined,
-): { label: string; stops: Array<{ name: string; time: string; location: LngLat }> } {
+): TripDay {
   const first = days[0];
   if (!first) throw new Error("方案里没有任何一天");
   if (!selector) return first;

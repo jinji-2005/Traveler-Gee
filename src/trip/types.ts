@@ -1,4 +1,5 @@
-import type { LngLat } from "../amap/types.js";
+import type { PlanLegsResponse } from "./routes.js";
+import type { LngLat, RouteMode } from "../amap/types.js";
 
 /** 停留点类型，前端据此选择图标与颜色 */
 export type TripStopKind = "start" | "sight" | "food" | "hotel" | "transport" | "other";
@@ -14,6 +15,7 @@ export interface TripStop {
   kind: TripStopKind;
   /** 建议停留时长（分钟） */
   stayMinutes?: number;
+  locked?: boolean;
   note?: string;
 }
 
@@ -34,6 +36,10 @@ export interface TripPlan {
   /** 总预算（元），用户可在网页上直接修改 */
   budgetYuan?: number;
   days: TripDay[];
+  routes?: PlanLegsResponse;
+  hotel?: HotelCandidate;
+  citycode?: string;
+  transportMode?: RouteMode;
   /** 每次写入递增，用于判断网页上的修改是否已同步给 Agent */
   revision: number;
   createdAt: string;
@@ -42,6 +48,8 @@ export interface TripPlan {
 
 /** 模型通过 trip_save_plan 提交的草稿；坐标已由工具层归一化 */
 export interface TripPlanDraft {
+  citycode?: string;
+  transportMode?: RouteMode;
   title: string;
   summary?: string;
   budgetYuan?: number;
@@ -56,6 +64,7 @@ export interface TripPlanDraft {
       location: LngLat;
       kind?: TripStopKind;
       stayMinutes?: number;
+      locked?: boolean;
       note?: string;
     }>;
   }>;
@@ -63,6 +72,9 @@ export interface TripPlanDraft {
 
 /** 网页编辑时提交的部分更新；缺省字段保持不变，null 表示清空 */
 export interface TripPlanPatch {
+  citycode?: string;
+  transportMode?: RouteMode;
+  revision?: number;
   title?: string;
   summary?: string | null;
   budgetYuan?: number | null;
@@ -96,5 +108,30 @@ export interface TravelWorkspace {
   requirements: TripRequirements;
   plans: TripPlan[];
   activePlanId: string | null;
+  planProposal: PlanProposal | null;
   savedPlaces: SavedPlace[];
+  hotelCandidates: HotelCandidate[];
+  selectedHotel: HotelCandidate | null;
+}
+
+/** 高德住宿 POI 及基于样本地点的交通比较。 */
+export interface HotelCandidate extends SavedPlace {
+  district: string | null;
+  address: string | null;
+  rating: number | null;
+  nearestMetro: { name: string; distanceMeters: number } | null;
+  commutes: Array<{ destination: string; mode: RouteMode; durationSeconds: number | null }>;
+  price: null;
+  availability: "unknown";
+}
+
+/** 待用户确认的当前方案调整及路线对比。 */
+export interface PlanProposal {
+  id: string;
+  baseRevision: number;
+  plan: TripPlan;
+  reason?: string;
+  beforeSeconds: number | null;
+  afterSeconds: number | null;
+  scheduleStatus: string;
 }

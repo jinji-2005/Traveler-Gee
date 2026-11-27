@@ -1,3 +1,5 @@
+import { AmapClient } from "../src/amap/client.js";
+import type { TravelProviders } from "../src/providers/types.js";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { mkdtemp } from "node:fs/promises";
@@ -8,7 +10,7 @@ import { test } from "node:test";
 import { PROJECT_ROOT, type AppConfig } from "../src/config.js";
 import { createWebApp } from "../src/server/index.js";
 
-async function startTestServer() {
+async function startTestServer(providers?: TravelProviders) {
   const dataDir = await mkdtemp(join(tmpdir(), "travel-web-"));
   const config: AppConfig = {
     projectRoot: PROJECT_ROOT,
@@ -24,7 +26,7 @@ async function startTestServer() {
     web: { host: "127.0.0.1", port: 0 },
   };
 
-  const { app, manager } = createWebApp({ config });
+  const { app, manager } = createWebApp({ config, providers });
   const server = app.listen(0, "127.0.0.1");
   await once(server, "listening");
   const { port } = server.address() as AddressInfo;
@@ -221,6 +223,170 @@ test("Web 工作区拒绝陈旧版本并保留最新旅行需求", async () => {
     const state = await (await fetch(url)).json() as { revision: number; requirements: object };
     assert.equal(state.revision, 1);
     assert.deepEqual(state.requirements, { destination: "上海" });
+  } finally {
+    server.close();
+  }
+});
+
+test("酒店 HTTP 搜索与选择采用同一工作区，并通过 SSE 通知", async () => {
+  const providers = new AmapClient({ key: "test", qps: 1000 });
+  providers.searchText = async () => [{
+    id: "h1", name: "酒店甲", location: { lng: 121.48, lat: 31.23 },
+  }];
+  providers.searchAround = async () => [];
+  const server = await startTestServer(providers);
+  try {
+    const created = await fetch(server.base + "/api/sessions", { method: "POST" });
+    const { sessionId } = await created.json() as { sessionId: string };
+    const root = server.base + "/api/sessions/" + sessionId;
+    const stream = await fetch(root + "/events", { signal: AbortSignal.timeout(5000) });
+    const reader = stream.body?.getReader();
+    assert.ok(reader);
+    const send = (action: string, params: object) => fetch(root + "/hotels/" + action, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(params),
+    });
+    const result = await send("search", { revision: 0, query: { city: "上海" } });
+    assert.equal(result.status, 200);
+    assert.equal((await send("select", { revision: 0, hotelId: "h1" })).status, 409);
+    assert.equal((await send("select", { revision: 1, hotelId: "missing" })).status, 404);
+    assert.equal((await send("select", { revision: 1, hotelId: "h1" })).status, 200);
+    const state = await (await fetch(root + "/hotels")).json() as { selectedHotel: { id: string; price: null } };
+    assert.equal(state.selectedHotel.id, "h1");
+    assert.equal(state.selectedHotel.price, null);
+    const decoder = new TextDecoder();
+    let events = "";
+    while (!events.includes('"changed":["selectedHotel"]')) {
+      const frame = await reader.read();
+      assert.equal(frame.done, false);
+      events += decoder.decode(frame.value, { stream: true });
+    }
+    await reader.cancel();
+    assert.match(events, /"changed":\["hotelCandidates"\]/);
+  } finally {
+    server.close();
+  }
+});
+
+test("行程编辑可提交快照版本，旧版本返回 409", async () => {
+  const server = await startTestServer();
+  try {
+    const session = await server.manager.create();
+    const plan = session.travel.tripStore.save({ title: "原方案", days: [] });
+    const url = server.base + "/api/sessions/" + session.id + "/plans/" + plan.id;
+    const patch = () => fetch(url, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ revision: plan.revision, title: "改后的方案" }),
+    });
+    assert.equal((await patch()).status, 200);
+    assert.equal((await patch()).status, 409);
+  } finally {
+    server.close();
+  }
+});
+
+test("只停止指定回合，工具退出后推送 interrupted 并接受下一轮", async () => {
+  const server = await startTestServer();
+  try {
+    const session = await server.manager.create();
+    const root = `${server.base}/api/sessions/${session.id}`;
+    const stream = await fetch(root + "/events", { signal: AbortSignal.timeout(5000) });
+    const reader = stream.body?.getReader();
+    assert.ok(reader);
+    let finish = () => {};
+    let turnSignal: AbortSignal | undefined;
+    let abortCalls = 0;
+    session.travel.prompt = async (_text, signal) => {
+      turnSignal = signal;
+      await new Promise<void>((resolve) => { finish = resolve; });
+    };
+    session.travel.session.abort = async () => { abortCalls += 1; };
+    const post = (suffix: string, body: object) => fetch(root + "/messages" + suffix, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const started = await post("", { text: "查询路线" });
+    assert.equal(started.status, 202);
+    const { turnId } = await started.json() as { turnId: string };
+    assert.deepEqual(await (await post("/abort", { turnId: "stale" })).json(), { accepted: false });
+    assert.equal((await post("/abort", { turnId })).status, 202);
+    assert.equal((await post("/abort", { turnId })).status, 202);
+    assert.equal(abortCalls, 1);
+    assert.equal(turnSignal?.aborted, true);
+    assert.equal((await post("", { text: "仍在退出" })).status, 409);
+    finish();
+
+    const decoder = new TextDecoder();
+    let events = "";
+    while (!events.includes('"type":"status","busy":false,"turnId":')) {
+      const result = await reader.read();
+      assert.equal(result.done, false);
+      events += decoder.decode(result.value, { stream: true });
+    }
+    assert.ok(events.includes(`"type":"interrupted","turnId":"${turnId}"`));
+    assert.ok(!events.includes('"type":"done"'));
+    assert.equal((await post("", { text: "重新规划" })).status, 202);
+    assert.deepEqual(await (await post("/abort", { turnId })).json(), { accepted: false });
+    finish();
+    await reader.cancel();
+  } finally {
+    server.close();
+  }
+});
+
+test("Agent 的行程建议需经人工确认，支持拒绝、编辑应用和版本保护", async () => {
+  const provider = new AmapClient({ key: "test" });
+  provider.planRoute = async (query) => ({
+    mode: query.mode, polyline: "121.4,31.2;121.41,31.2", distanceMeters: 1000, durationSeconds: 600,
+  });
+  const server = await startTestServer(provider);
+  try {
+    const session = await server.manager.create();
+    const store = session.travel.tripStore;
+    const original = store.save({ title: "原方案", days: [{ label: "当天", stops: [
+      { name: "甲", time: "09:00", location: { lng: 121.4, lat: 31.2 } },
+      { name: "乙", time: "10:00", location: { lng: 121.41, lat: 31.2 } },
+    ] }] });
+    const tool = session.travel.tools.find((item) => item.name === "trip_save_plan");
+    assert.ok(tool);
+    const stage = async () => {
+      const result = await tool.execute("suggest", {
+        operation: "update", target: "current", title: "建议方案", changeReason: "减少折返",
+        days: original.days.map((day) => ({
+          label: day.label,
+          stops: day.stops.map(({ id: _id, ...stop }) => ({ ...stop, location: `${stop.location.lng},${stop.location.lat}` })),
+        })),
+      }, undefined, undefined, {} as never);
+      assert.equal((result.details as { pendingApproval: boolean }).pendingApproval, true);
+      const proposal = store.getProposal();
+      assert.ok(proposal);
+      assert.ok(result.content.every((item) => item.type !== "text" ||
+        (!item.text.includes(original.id) && !item.text.includes(proposal.id))));
+      return proposal;
+    };
+    const decide = (id: string, body: object) => fetch(
+      `${server.base}/api/sessions/${session.id}/plan-proposals/${id}/decision`,
+      { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) },
+    );
+    const rejected = await stage();
+    assert.equal(rejected.beforeSeconds, 600);
+    assert.equal(store.get(original.id)?.revision, original.revision);
+    assert.equal(store.get(original.id)?.routes, undefined);
+    assert.equal((await decide(rejected.id, { action: "reject" })).status, 200);
+    assert.equal(store.get(original.id)?.title, "原方案");
+    const accepted = await stage();
+    assert.equal((await decide(accepted.id, { action: "apply", patch: { title: "人工修改后" } })).status, 200);
+    assert.equal(store.get(original.id)?.title, "人工修改后");
+    assert.equal(store.get(original.id)?.routes?.schedule?.status, "valid");
+    assert.equal(store.getProposal(), null);
+    assert.equal((await decide(accepted.id, { action: "apply" })).status, 404);
+    const stale = await stage();
+    store.update(original.id, { title: "另一次手动编辑" });
+    assert.equal((await decide(stale.id, { action: "apply" })).status, 409);
+    assert.equal(store.get(original.id)?.title, "另一次手动编辑");
   } finally {
     server.close();
   }
