@@ -1,3 +1,4 @@
+import { takeAmapRequest } from "./request-budget.js";
 import {
   asNumber,
   asObject,
@@ -94,6 +95,12 @@ export class AmapClient {
   /** 所有请求串行排队，保证不超过 QPS 限制 */
   private tail: Promise<void> = Promise.resolve();
   private lastRequestAt = 0;
+  private requestCount = 0;
+
+  /** 已发出的请求次数，包含重试。 */
+  getRequestCount(): number {
+    return this.requestCount;
+  }
 
   constructor(options: AmapClientOptions) {
     this.key = options.key;
@@ -108,10 +115,14 @@ export class AmapClient {
   // ---------- 通用请求层 ----------
 
   private schedule<T>(task: () => Promise<T>): Promise<T> {
+    if (!takeAmapRequest()) {
+      return Promise.reject(new AmapError("本轮高德请求达到上限，请复用已有结果或在下一轮继续", "LOCAL_TURN_LIMIT"));
+    }
     const result = this.tail.then(async () => {
       const wait = this.minIntervalMs - (Date.now() - this.lastRequestAt);
       if (wait > 0) await sleep(wait);
       try {
+        this.requestCount += 1;
         return await task();
       } finally {
         this.lastRequestAt = Date.now();

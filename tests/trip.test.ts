@@ -154,3 +154,17 @@ test("工具保存后写入存储", async () => {
   assert.equal(details.stopCount, 1);
   assert.equal(store.get(details.planId)?.title, "工具写入");
 });
+test("活动时间重叠和改动固定活动均不写入方案", () => {
+  const store = new TripPlanStore();
+  const draft = structuredClone(DRAFT);
+  const first = draft.days[0]?.stops[0];
+  assert.ok(first);
+  first.stayMinutes = 80;
+  assert.throws(() => store.save(draft), /时间冲突/);
+  assert.equal(store.list().length, 0);
+  first.stayMinutes = 30;
+  first.locked = true;
+  const plan = store.save(draft);
+  assert.throws(() => store.update(plan.id, { days: [] }), /固定活动/);
+  assert.equal(store.get(plan.id)?.revision, 1);
+});

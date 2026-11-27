@@ -1,3 +1,5 @@
+import type { PlanLegsResponse } from "./routes.js";
+import { assertDayTimes, assertLockedStops } from "../planning/validate.js";
 import { randomUUID } from "node:crypto";
 import type { TripDay, TripPlan, TripPlanDraft, TripPlanPatch, TravelWorkspace, TripRequirements, SavedPlace } from "./types.js";
 
@@ -108,10 +110,12 @@ export class TripPlanStore {
     const id = existing?.id ?? randomUUID();
     const plan: TripPlan = {
       id,
+      citycode: draft.citycode ?? existing?.citycode,
+      transportMode: draft.transportMode ?? existing?.transportMode,
       title: draft.title,
       summary: draft.summary,
       budgetYuan: draft.budgetYuan,
-      days: buildDays(id, draft.days),
+      days: buildDays(id, draft.days, existing),
       revision: (existing?.revision ?? 0) + 1,
       createdAt: existing?.createdAt ?? now,
       updatedAt: now,
@@ -143,6 +147,7 @@ export class TripPlanStore {
       budgetYuan:
         patch.budgetYuan === null ? undefined : (patch.budgetYuan ?? existing.budgetYuan),
       days: patch.days ? buildDays(planId, patch.days, existing) : existing.days,
+      routes: undefined,
       revision: existing.revision + 1,
       updatedAt: now,
     };
@@ -151,6 +156,14 @@ export class TripPlanStore {
     this.revision += 1;
     this.emit({ type: "plan_saved", plan, source });
     return plan;
+  }
+
+  /** 写入派生路线。较早版本的异步结果不能覆盖新编辑。 */
+  setRoutes(routes: PlanLegsResponse): void {
+    const plan = this.plans.get(routes.planId);
+    if (!plan || plan.revision !== routes.revision) return;
+    this.plans.set(plan.id, { ...plan, routes });
+    this.touch(["plans"]);
   }
 
   /** 选中方案；方案不存在时返回 false */
@@ -203,7 +216,8 @@ function buildDays(
 ): TripDay[] {
   const seen = new Set<string>();
 
-  return days.map((day, dayIndex) => ({
+  const locked = new Set(existing?.days.flatMap((day) => day.stops.filter((stop) => stop.locked).map((stop) => stop.id)));
+  const result = days.map((day, dayIndex) => ({
     label: day.label,
     date: day.date,
     stops: day.stops.map((stop, stopIndex) => {
@@ -211,7 +225,7 @@ function buildDays(
       if (!id) {
         id = `${planId}:d${dayIndex}:s${stopIndex}`;
       }
-      if (seen.has(id)) {
+      if (seen.has(id) || (!stop.id && locked.has(id))) {
         id = `${id}-${randomUUID().slice(0, 8)}`;
       }
       seen.add(id);
@@ -222,8 +236,12 @@ function buildDays(
         location: stop.location,
         kind: stop.kind ?? "sight",
         stayMinutes: stop.stayMinutes,
+        locked: stop.locked ?? (locked.has(id) || undefined),
         note: stop.note,
       };
     }),
   }));
+  assertDayTimes(result);
+  assertLockedStops(result, existing);
+  return result;
 }

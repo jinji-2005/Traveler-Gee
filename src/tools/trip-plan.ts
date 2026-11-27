@@ -1,3 +1,4 @@
+import type { PlanningRoutes } from "../planning/route.js";
 import { defineTool } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { parseLngLat } from "../amap/normalize.js";
@@ -11,13 +12,17 @@ const MAX_STOPS_PER_DAY = 15;
 const STOP_KINDS: TripStopKind[] = ["start", "sight", "food", "hotel", "transport", "other"];
 const TIME_PATTERN = /^([01]?\d|2[0-3]):[0-5]\d$/;
 
-export function createTripPlanTool(store: TripPlanStore) {
+export function createTripPlanTool(store: TripPlanStore, planning?: PlanningRoutes) {
   return defineTool({
     name: "trip_save_plan",
     label: "保存行程方案",
     description:
       "把一份最终行程以结构化数据保存到网页，用户可以在网页上查看时间轴、地图和方案对比。方案确定后必须调用；一次对话里给出多套备选方案时，每套都单独调用一次（不要传 planId）。用户对同一方案提出修改后，带上原来的 planId 覆盖更新。坐标必须用前面工具返回的真实坐标。",
     parameters: Type.Object({
+      citycode: Type.Optional(Type.String({ pattern: "^0[0-9]{2,3}$", description: "公交起终点同城 citycode，如上海 021" })),
+      transportMode: Type.Optional(Type.Union([
+        Type.Literal("walking"), Type.Literal("driving"), Type.Literal("transit"), Type.Literal("bicycling"),
+      ])),
       planId: Type.Optional(
         Type.String({ description: "要覆盖更新的方案 id；新建方案时省略" }),
       ),
@@ -31,6 +36,8 @@ export function createTripPlanTool(store: TripPlanStore) {
           date: Type.Optional(Type.String({ description: "日期 YYYY-MM-DD，未知时省略" })),
           stops: Type.Array(
             Type.Object({
+              id: Type.Optional(Type.String({ description: "修改已有停留点时保留原 id" })),
+              locked: Type.Optional(Type.Boolean({ description: "用户明确指定的固定活动" })),
               time: Type.String({ description: "建议到达时间，HH:mm" }),
               name: Type.String({ maxLength: 60, description: "地点名称，用高德返回的名称" }),
               location: Type.String({ description: "坐标「经度,纬度」，GCJ-02" }),
@@ -54,9 +61,19 @@ export function createTripPlanTool(store: TripPlanStore) {
       ),
     }),
     async execute(_toolCallId, params) {
-      const draft = normalizeDraft(params);
+      const draft = { ...normalizeDraft(params), citycode: params.citycode, transportMode: params.transportMode };
+      if (draft.transportMode === "transit" && !(draft.citycode ?? (params.planId && store.get(params.planId)?.citycode))) {
+        throw new Error("公交规划需要 citycode，例如上海 021");
+      }
       const plan = store.save(draft, params.planId);
+      const routes = await planning?.routes(plan);
       return jsonResult({
+        routes: routes?.days.map((day) => ({
+          label: day.label,
+          legs: day.legs.map(({ polyline: _polyline, ...leg }) => leg),
+        })),
+        routesTruncated: routes?.truncated,
+        schedule: routes?.schedule,
         planId: plan.id,
         title: plan.title,
         dayCount: plan.days.length,
@@ -74,6 +91,8 @@ type TripPlanParams = {
     label: string;
     date?: string;
     stops: Array<{
+      id?: string;
+      locked?: boolean;
       time: string;
       name: string;
       location: string;
@@ -119,6 +138,8 @@ function normalizeDraft(params: TripPlanParams): TripPlanDraft {
           const name = stop.name.trim();
           if (!name) throw new Error(`${where}缺少名称`);
           return {
+            id: stop.id,
+            locked: stop.locked,
             time: stop.time,
             name,
             location,

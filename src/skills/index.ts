@@ -1,3 +1,5 @@
+import { createInspectPlanTool } from "./itinerary/inspect.js";
+import type { PlanningRoutes } from "../planning/route.js";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
@@ -19,6 +21,7 @@ export interface AmapToolDeps {
   dataDir: string;
   projectRoot: string;
   tripStore: TripPlanStore;
+  planning?: PlanningRoutes;
 }
 
 /**
@@ -40,7 +43,8 @@ export function createTravelTools(deps: AmapToolDeps): ToolDefinition[] {
   return [
     ...destination,
     ...transportation,
-    createTripPlanTool(deps.tripStore),
+    createTripPlanTool(deps.tripStore, deps.planning),
+    ...(deps.planning ? [createInspectPlanTool(deps.tripStore, deps.planning)] : []),
     createWeatherTool(deps.amap),
   ];
 }

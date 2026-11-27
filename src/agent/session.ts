@@ -1,3 +1,5 @@
+import { withAmapTurnBudget } from "../amap/request-budget.js";
+import { PlanningRoutes } from "../planning/route.js";
 import { buildTravelContext } from "./context.js";
 import {
   createAgentSession,
@@ -32,6 +34,7 @@ export interface TravelSession {
   amap: TravelProviders;
   tools: ToolDefinition[];
   tripStore: TripPlanStore;
+  planning: PlanningRoutes;
   prompt(text: string): Promise<void>;
   dispose(): void;
 }
@@ -50,11 +53,13 @@ export async function createTravelSession(
 
   const amap = options.providers ?? createTravelProviders(config);
 
+  const planning = new PlanningRoutes(amap, tripStore);
   const tools = createTravelTools({
     amap,
     dataDir: config.dataDir,
     projectRoot: config.projectRoot,
     tripStore,
+    planning,
   });
 
   const modelRuntime = await createModelRuntime(config);
@@ -98,13 +103,14 @@ export async function createTravelSession(
     amap,
     tools,
     tripStore,
+    planning,
     async prompt(text) {
       await session.sendCustomMessage({
         customType: "travel_workspace",
         display: false,
         content: buildTravelContext(tripStore.snapshot()),
       }, { deliverAs: "nextTurn" });
-      await session.prompt(text);
+      await withAmapTurnBudget(config.amap.turnRequestLimit ?? 48, () => session.prompt(text));
     },
     dispose: () => session.dispose(),
   };
