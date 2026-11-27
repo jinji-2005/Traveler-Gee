@@ -120,6 +120,8 @@ export class WebSession {
   private readonly clients = new Set<Response>();
   /** 当前这一轮的事件缓存，供中途刷新页面时补发 */
   private replay: ServerEvent[] = [];
+  /** 被能力边界拦下的问答；不进 Pi 会话，但要出现在刷新后的历史里 */
+  private readonly refusedTurns: Array<{ at: number; user: string; assistant: string }> = [];
   private readonly weatherCache = new Map<string, { at: number; value: PlanDayWeather }>();
   private readonly weatherInflight = new Map<string, Promise<PlanDayWeather>>();
   private readonly exportCache = new Map<string, PlanArchive>();
@@ -195,8 +197,11 @@ export class WebSession {
     }
     this.broadcast({ type: "status", busy: true, turnId });
     try {
-      await this.travel.prompt(text, controller.signal);
-      if (!controller.signal.aborted) this.broadcast({ type: "done" });
+      const result = await this.travel.prompt(text, controller.signal);
+      if (!controller.signal.aborted) {
+        if (result.refused) this.recordRefusal(text, result.refused);
+        this.broadcast({ type: "done" });
+      }
     } catch (error) {
       if (!controller.signal.aborted) {
         this.broadcast({ type: "error", message: error instanceof Error ? error.message : String(error) });
@@ -284,9 +289,27 @@ export class WebSession {
   }
 
   /** 从 Pi 会话里抽取纯文本对话，供页面刷新后恢复上下文 */
+  /** 把越界拦截的一轮按正常回复推给前端，并记下来供刷新恢复 */
+  private recordRefusal(user: string, reply: string): void {
+    this.refusedTurns.push({ at: this.travel.session.messages.length, user, assistant: reply });
+    this.broadcast({ type: "assistant_start" });
+    this.broadcast({ type: "delta", text: reply });
+  }
+
   history(): ChatHistoryItem[] {
     const items: ChatHistoryItem[] = [];
-    for (const message of this.travel.session.messages) {
+    const refused = [...this.refusedTurns];
+    let pending = refused.shift();
+    const messages = this.travel.session.messages;
+    for (let index = 0; index <= messages.length; index++) {
+      // 越界拦截的那一轮没有进 Pi 会话，按当时的消息数插回去，刷新后顺序不乱
+      while (pending && pending.at <= index) {
+        items.push({ role: "user", text: pending.user });
+        items.push({ role: "assistant", text: pending.assistant });
+        pending = refused.shift();
+      }
+      const message = messages[index];
+      if (!message) break;
       if (message.role === "user") {
         const text =
           typeof message.content === "string"
