@@ -159,6 +159,11 @@ export class TripPlanStore {
    * 新建方案会成为当前选中方案，方便前端直接展示。
    */
   save(draft: TripPlanDraft, planId?: string, source: PlanSource = "agent"): TripPlan {
+    return this.prepareSave(draft, planId).commit(undefined, source);
+  }
+
+  /** 先生成经校验的方案，供异步核验成功后一次性提交。 */
+  prepareSave(draft: TripPlanDraft, planId?: string) {
     const now = new Date().toISOString();
     const existing = planId ? this.plans.get(planId) : undefined;
     if (planId && !existing) {
@@ -180,14 +185,21 @@ export class TripPlanStore {
       updatedAt: now,
     };
 
-    this.plans.set(id, plan);
-    this.evictOverflow();
-    const select = this.selectedId === null || !this.plans.has(this.selectedId);
-    if (select) this.selectedId = id;
-    this.revision += 1;
-    this.emit({ type: "plan_saved", plan, source });
-    if (select) this.emit({ type: "plan_selected", planId: id });
-    return plan;
+    return {
+      plan,
+      commit: (routes?: PlanLegsResponse, source: PlanSource = "agent"): TripPlan => {
+        if (this.plans.get(id)?.revision !== existing?.revision) throw new WorkspaceConflictError();
+        const saved = routes ? { ...plan, routes } : plan;
+        this.plans.set(id, saved);
+        this.evictOverflow();
+        const select = this.selectedId === null || !this.plans.has(this.selectedId);
+        if (select) this.selectedId = id;
+        this.revision += 1;
+        this.emit({ type: "plan_saved", plan: saved, source });
+        if (select) this.emit({ type: "plan_selected", planId: id });
+        return saved;
+      },
+    };
   }
 
   /**
@@ -310,7 +322,9 @@ function buildDays(
 ): TripDay[] {
   const seen = new Set<string>();
 
-  const locked = new Set(existing?.days.flatMap((day) => day.stops.filter((stop) => stop.locked).map((stop) => stop.id)));
+  const previousStops = existing?.days.flatMap((day) => day.stops) ?? [];
+  const reserved = new Set(previousStops.map((stop) => stop.id));
+  const locked = new Set(previousStops.filter((stop) => stop.locked).map((stop) => stop.id));
   const result = days.map((day, dayIndex) => ({
     label: day.label,
     date: day.date,
@@ -319,7 +333,7 @@ function buildDays(
       if (!id) {
         id = `${planId}:d${dayIndex}:s${stopIndex}`;
       }
-      if (seen.has(id) || (!stop.id && locked.has(id))) {
+      if (seen.has(id) || (!stop.id && reserved.has(id))) {
         id = `${id}-${randomUUID().slice(0, 8)}`;
       }
       seen.add(id);
