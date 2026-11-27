@@ -1,3 +1,5 @@
+import { Type } from "typebox";
+import type { PlanningRoutes } from "../../planning/route.js";
 import { defineTool } from "@earendil-works/pi-coding-agent";
 import type { PlaceProvider, RouteProvider } from "../../providers/types.js";
 import type { TripPlanStore } from "../../trip/store.js";
@@ -16,6 +18,26 @@ export function createHotelSearchTool(provider: PlaceProvider & RouteProvider, s
       const result = await searchHotels(provider, workspace, params);
       store.setHotelCandidates(result.hotels, workspace.revision);
       return jsonResult(result);
+    },
+  });
+}
+
+/** 写入用户确认的酒店并更新当前方案的交通。 */
+export function createHotelSelectTool(store: TripPlanStore, planning: PlanningRoutes) {
+  return defineTool({
+    name: "hotel_select",
+    label: "选择已确认的酒店",
+    description: "用户明确确认某个酒店后，传入酒店候选 id，保存选择并更新行程交通。",
+    parameters: Type.Object({ hotelId: Type.String({ minLength: 1, maxLength: 200 }) }),
+    async execute(_id, { hotelId }) {
+      const plan = store.selectHotel(hotelId, store.getRevision());
+      const routes = plan && await planning.routes(plan);
+      return jsonResult({
+        selectedHotel: store.snapshot().selectedHotel,
+        planId: plan?.id,
+        schedule: routes?.schedule,
+        routesTruncated: routes?.truncated,
+      });
     },
   });
 }

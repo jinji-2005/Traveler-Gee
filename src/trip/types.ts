@@ -37,6 +37,7 @@ export interface TripPlan {
   budgetYuan?: number;
   days: TripDay[];
   routes?: PlanLegsResponse;
+  hotel?: HotelCandidate;
   citycode?: string;
   transportMode?: RouteMode;
   /** 每次写入递增，用于判断网页上的修改是否已同步给 Agent */
@@ -106,6 +107,7 @@ export interface TravelWorkspace {
   activePlanId: string | null;
   savedPlaces: SavedPlace[];
   hotelCandidates: HotelCandidate[];
+  selectedHotel: HotelCandidate | null;
 }
 
 /** 高德住宿 POI 及基于样本地点的交通比较。 */

@@ -36,6 +36,38 @@ export class TripPlanStore {
   private requirements: TripRequirements = {};
   private savedPlaces: SavedPlace[] = [];
   private hotelCandidates: HotelCandidate[] = [];
+  private selectedHotel: HotelCandidate | null = null;
+
+  /** 酒店选择应用于当前方案，固定酒店停留点保留原样。 */
+  selectHotel(hotelId: string, expectedRevision: number): TripPlan | undefined {
+    if (expectedRevision !== this.revision) throw new WorkspaceConflictError();
+    const hotel = this.hotelCandidates.find((candidate) => candidate.id === hotelId);
+    if (!hotel) throw new Error("酒店候选不存在，请先搜索");
+    const active = this.selectedId ? this.plans.get(this.selectedId) : undefined;
+    if (this.selectedHotel?.id === hotelId && (!active || active.hotel?.id === hotelId)) return active;
+    this.selectedHotel = hotel;
+    if (!active) {
+      this.touch(["selectedHotel"]);
+      return undefined;
+    }
+    const plan: TripPlan = {
+      ...active,
+      hotel,
+      days: active.days.map((day) => ({
+        ...day,
+        stops: day.stops.map((stop) => stop.kind === "hotel" && !stop.locked
+          ? { ...stop, name: hotel.name, location: hotel.location, note: undefined }
+          : stop),
+      })),
+      routes: undefined,
+      revision: active.revision + 1,
+      updatedAt: new Date().toISOString(),
+    };
+    this.plans.set(plan.id, plan);
+    this.touch(["selectedHotel", "plans"]);
+    this.emit({ type: "plan_saved", plan, source: "user" });
+    return plan;
+  }
 
   /** 写入与当前行程版本匹配的酒店候选。 */
   setHotelCandidates(hotels: HotelCandidate[], expectedRevision: number): void {
@@ -58,6 +90,7 @@ export class TripPlanStore {
       activePlanId: this.selectedId,
       savedPlaces: this.savedPlaces,
       hotelCandidates: this.hotelCandidates,
+      selectedHotel: this.selectedHotel,
     });
   }
 
@@ -121,6 +154,7 @@ export class TripPlanStore {
       id,
       citycode: draft.citycode ?? existing?.citycode,
       transportMode: draft.transportMode ?? existing?.transportMode,
+      hotel: existing?.hotel ?? (!this.selectedId ? this.selectedHotel ?? undefined : undefined),
       title: draft.title,
       summary: draft.summary,
       budgetYuan: draft.budgetYuan,
@@ -191,7 +225,8 @@ export class TripPlanStore {
     this.requirements = {};
     this.savedPlaces = [];
     this.hotelCandidates = [];
-    this.touch(["plans", "activePlanId", "requirements", "savedPlaces", "hotelCandidates"]);
+    this.selectedHotel = null;
+    this.touch(["plans", "activePlanId", "requirements", "savedPlaces", "hotelCandidates", "selectedHotel"]);
   }
 
   private evictOverflow(): void {
