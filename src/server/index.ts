@@ -85,6 +85,7 @@ export function createWebApp(options: { config: AppConfig; providers?: TravelPro
       selectedPlanId: session.travel.tripStore.getSelectedId(),
       history: session.history(),
       usage: session.tokenUsage(),
+      pendingAsk: session.pendingAsk,
     });
   });
 

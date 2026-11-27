@@ -12,6 +12,7 @@ export type { LegSegment, PlanDayLegs, PlanLeg, PlanLegsResponse } from "../trip
 import { planDayWeather, type PlanDayWeather } from "../trip/weather.js";
 import { buildPlanArchive, type PlanArchive } from "./export-plan.js";
 import { pickPlacePhotos } from "./place-photo.js";
+import { createAskUserTool, normalizeAskQuestions, type PendingAsk } from "../tools/ask-user.js";
 
 /** 最多同时保留几个会话；闲置多久回收（会话列表里能回看的窗口） */
 const MAX_SESSIONS = 8;
@@ -36,6 +37,7 @@ const TOOL_LABELS: Record<string, string> = {
   amap_static_map: "生成地图",
   trip_save_plan: "保存行程",
   trip_render_map: "生成路线图",
+  ask_user: "等待确认",
 };
 
 /** 本次会话累计消耗的 token，来源是 Pi 会话统计 */
@@ -56,8 +58,12 @@ export type ServerEvent =
       plans: TripPlan[];
       selectedPlanId: string | null;
       usage: SessionUsage;
+      /** 还没回答的确认卡片，刷新页面时用来恢复 */
+      pendingAsk: PendingAsk | null;
     }
   | { type: "status"; busy: boolean; turnId?: string; note?: string }
+  | { type: "ask"; ask: PendingAsk }
+  | { type: "ask_clear" }
   | { type: "assistant_start" }
   | { type: "delta"; text: string }
   | { type: "thinking"; text: string }
@@ -108,6 +114,8 @@ export class WebSession {
     return this.turn !== undefined;
   }
   lastActive = Date.now();
+  /** 还没回答的确认卡片；用户一发消息就清掉 */
+  pendingAsk: PendingAsk | null = null;
 
   private readonly clients = new Set<Response>();
   /** 当前这一轮的事件缓存，供中途刷新页面时补发 */
@@ -126,7 +134,13 @@ export class WebSession {
   }
 
   static async create(config: AppConfig, providers = createTravelProviders(config)): Promise<WebSession> {
-    const travel = await createTravelSession({ config, providers, requirePlanApproval: true, appendSystemPrompt: [WEB_SURFACE_PROMPT] });
+    const travel = await createTravelSession({
+      config,
+      providers,
+      requirePlanApproval: true,
+      appendSystemPrompt: [WEB_SURFACE_PROMPT],
+      extraTools: [createAskUserTool()],
+    });
     return new WebSession(travel);
   }
 
@@ -149,6 +163,7 @@ export class WebSession {
       plans: this.travel.tripStore.list(),
       selectedPlanId: this.travel.tripStore.getSelectedId(),
       usage: this.tokenUsage(),
+      pendingAsk: this.pendingAsk,
     });
     if (this.busy) {
       for (const event of this.replay) this.sendTo(res, event);
@@ -173,6 +188,11 @@ export class WebSession {
     this.turn = { id: turnId, controller };
     this.lastActive = Date.now();
     this.replay = [];
+    // 用户一开口，上一张确认卡片就算回答过了
+    if (this.pendingAsk) {
+      this.pendingAsk = null;
+      this.broadcast({ type: "ask_clear" });
+    }
     this.broadcast({ type: "status", busy: true, turnId });
     try {
       await this.travel.prompt(text, controller.signal);
@@ -411,6 +431,8 @@ export class WebSession {
         break;
       }
       case "tool_execution_start":
+        // ask_user 的参数就是给学生看的选项卡，直接推给浏览器
+        if (event.toolName === "ask_user") this.recordAsk(event.args);
         this.broadcast({
           type: "tool_start",
           toolCallId: event.toolCallId,
@@ -439,6 +461,15 @@ export class WebSession {
         break;
     }
   };
+
+  /** 把 ask_user 的参数整形成前端能直接渲染的卡片，并记下「等回答」的状态 */
+  private recordAsk(raw: unknown): void {
+    const questions = normalizeAskQuestions(raw);
+    if (questions.length === 0) return;
+    const ask: PendingAsk = { id: randomUUID(), questions, createdAt: Date.now() };
+    this.pendingAsk = ask;
+    this.broadcast({ type: "ask", ask });
+  }
 
   private readonly handleStoreEvent = (event: TripStoreEvent): void => {
     this.broadcast(event.type === "plan_saved" ? { type: "plan_saved", plan: event.plan } : event);

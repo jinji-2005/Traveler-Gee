@@ -29,6 +29,8 @@ export interface CreateTravelSessionOptions {
   /** 复用外部行程存储（Web 服务层需要订阅变更），默认内部新建 */
   tripStore?: TripPlanStore;
   requirePlanApproval?: boolean;
+  /** 额外挂载的工具，Web 服务层用它注入网页专用的 ask_user */
+  extraTools?: ToolDefinition[];
 }
 
 export interface TravelSession {
@@ -65,6 +67,7 @@ export async function createTravelSession(
     planning,
     requirePlanApproval: options.requirePlanApproval,
   });
+  if (options.extraTools?.length) tools.push(...options.extraTools);
 
   const modelRuntime = await createModelRuntime(config);
   const model = await resolveModel(modelRuntime, config);

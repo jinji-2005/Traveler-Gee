@@ -64,9 +64,11 @@
 
 | type | 其他字段 |
 | --- | --- |
-| `ready` | `sessionId,busy,turnId,plans,selectedPlanId,planProposal,usage` |
+| `ready` | `sessionId,busy,turnId,plans,selectedPlanId,planProposal,usage,pendingAsk` |
 | `usage` | `usage:{input,output,total}` |
 | `status` | `busy,turnId?,note?` |
+| `ask` | `ask:{id,questions:[{question,options}]}`，等待用户点选的确认卡片 |
+| `ask_clear` | 无；卡片作废（用户直接打字或新一轮开始） |
 | `interrupted` | `turnId`，工具退出后发出，随后会话变为空闲 |
 | `assistant_start`、`done` | 无 |
 | `delta`、`thinking` | `text` |

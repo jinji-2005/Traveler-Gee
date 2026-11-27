@@ -90,6 +90,8 @@ const state = {
   photoIndex: 0,
   weatherCache: new Map(),
   weatherLoading: new Set(),
+  /** 当前标题栏天气的完整数据，点开下拉时用 */
+  headWeather: null,
 };
 
 const welcomeHTML = els.log.innerHTML;
@@ -131,6 +133,7 @@ async function tryResume(sessionId) {
     storeSession(sessionId);
     renderHistory(data.history);
     renderUsage(data.usage);
+    if (data.pendingAsk) renderAsk(data.pendingAsk);
     connectEvents();
     renderPlans();
     renderMap();
@@ -277,6 +280,7 @@ function handleEvent(event) {
       renderUsage(event.usage);
       renderPlans();
       renderMap();
+      if (event.pendingAsk) renderAsk(event.pendingAsk);
       setConn("online");
       if (state.markReady) {
         state.markReady();
@@ -301,6 +305,12 @@ function handleEvent(event) {
       break;
     case "tool_end":
       finishToolChip(event);
+      break;
+    case "ask":
+      renderAsk(event.ask);
+      break;
+    case "ask_clear":
+      settleAskCards();
       break;
     case "plan_saved": {
       const localEdit = Date.now() < state.ignorePlanRenderUntil;
@@ -495,6 +505,116 @@ function renderHistory(items) {
   scrollToBottom();
 }
 
+/**
+ * 出发前确认卡片：agent 调 ask_user 时把问题做成「推荐选项 + 自己填」，
+ * 提交后拼成一条普通用户消息发回去。
+ */
+function renderAsk(ask) {
+  const questions = Array.isArray(ask?.questions) ? ask.questions : [];
+  if (!ask?.id || questions.length === 0) return;
+  if (els.log.querySelector(`[data-ask-id="${cssEscape(ask.id)}"]`)) return;
+
+  const card = el("div", "ask-card");
+  card.dataset.askId = ask.id;
+  card.append(el("p", "ask-head", "出发前确认一下"));
+
+  const answers = questions.map(() => "");
+
+  questions.forEach((question, qIndex) => {
+    const row = el("div", "ask-q");
+    row.append(el("p", "ask-question", question.question));
+    const options = el("div", "ask-options");
+    const buttons = [];
+
+    for (const option of Array.isArray(question.options) ? question.options : []) {
+      const button = el("button", "ask-option", option);
+      button.type = "button";
+      button.addEventListener("click", () => {
+        answers[qIndex] = option;
+        buttons.forEach((item) => item.classList.toggle("is-picked", item === button));
+        custom.value = "";
+        refresh();
+      });
+      buttons.push(button);
+      options.append(button);
+    }
+
+    const custom = document.createElement("input");
+    custom.type = "text";
+    custom.className = "ask-input";
+    custom.maxLength = 40;
+    custom.placeholder = "其他…（自己填）";
+    custom.setAttribute("aria-label", `${question.question} 的自定义回答`);
+    custom.addEventListener("input", () => {
+      const text = custom.value.trim();
+      if (text) {
+        answers[qIndex] = text;
+        buttons.forEach((item) => item.classList.remove("is-picked"));
+      } else if (!buttons.some((item) => item.classList.contains("is-picked"))) {
+        answers[qIndex] = "";
+      }
+      refresh();
+    });
+    options.append(custom);
+
+    row.append(options);
+    card.append(row);
+  });
+
+  const foot = el("div", "ask-foot");
+  const submit = el("button", "ask-submit", "确认并继续");
+  submit.type = "button";
+  submit.disabled = true;
+  const hint = el("span", "ask-hint", "");
+  submit.addEventListener("click", () => {
+    // ask 卡片通常在本轮还没结束时出现，等 done 之后再提交，免得消息被 busy 挡掉
+    if (state.busy) {
+      showToast("这一轮还没结束，等回答完再确认", 2600);
+      return;
+    }
+    settleAskCard(card, answers);
+    send(buildAskReply(questions, answers));
+  });
+  foot.append(submit, hint);
+  card.append(foot);
+
+  function refresh() {
+    const missing = answers.filter((answer) => !answer).length;
+    submit.disabled = missing > 0;
+    hint.textContent = missing ? `还有 ${missing} 个问题没选` : "";
+  }
+  refresh();
+
+  els.log.append(card);
+  scrollToBottom();
+}
+
+/** 用户提交后把卡片锁住，并把选择留在卡片里，刷新前一眼能看出来答了什么 */
+function settleAskCard(card, answers) {
+  card.classList.add("is-done");
+  card.querySelectorAll("button, input").forEach((node) => {
+    node.disabled = true;
+  });
+  const picked = answers.filter(Boolean).join(" / ");
+  if (picked) card.append(el("p", "ask-answered", `已提交：${picked}`));
+}
+
+/** 用户用别的方式回了一条消息时，服务端会把等待中的卡片清掉 */
+function settleAskCards() {
+  els.log.querySelectorAll(".ask-card:not(.is-done)").forEach((card) => {
+    card.classList.add("is-done");
+    card.querySelectorAll("button, input").forEach((node) => {
+      node.disabled = true;
+    });
+    card.append(el("p", "ask-answered", "已收到你的消息，这张确认卡已关闭"));
+  });
+}
+
+function buildAskReply(questions, answers) {
+  const lines = questions.map((item, index) => `${index + 1}. ${item.question} ${answers[index]}`);
+  return ["出发前信息确认：", ...lines].join("\n");
+}
+
 function addToolChip(event) {
   if (!state.current) beginAssistant();
   const chip = el("span", "tool-chip");
@@ -626,6 +746,7 @@ function bindEvents() {
   });
   document.addEventListener("click", (event) => {
     if (!event.target.closest(".session-nav")) closeSessionMenu();
+    if (!event.target.closest(".head-weather")) toggleWeatherPanel(false);
   });
   document.addEventListener("keydown", (event) => {
     if (!els.photoLightbox?.hidden) {
@@ -642,7 +763,21 @@ function bindEvents() {
         return;
       }
     }
-    if (event.key === "Escape") closeSessionMenu();
+    if (event.key === "Escape") {
+      closeSessionMenu();
+      toggleWeatherPanel(false);
+    }
+  });
+
+  els.headWeather.addEventListener("click", (event) => {
+    // 点面板内部不收起；没拿到数据（加载中 / 不可用）时也不响应
+    if (event.target.closest(".weather-panel") || !state.headWeather) return;
+    toggleWeatherPanel();
+  });
+  els.headWeather.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" && event.key !== " ") return;
+    event.preventDefault();
+    toggleWeatherPanel();
   });
 
   els.tabs.addEventListener("click", (event) => {
@@ -2103,6 +2238,10 @@ function isWeatherTarget(plan, date) {
 function paintWeather(host, data, todayFallback = false) {
   host.hidden = false;
   host.innerHTML = "";
+  // 重新绘制时先把上一份下拉状态清掉，避免箭头和数据对不上
+  state.headWeather = null;
+  host.classList.remove("is-open", "is-toggle");
+  host.setAttribute("aria-expanded", "false");
 
   if (!data || (!data.day && !data.live)) {
     host.className = "head-weather is-empty";
@@ -2125,12 +2264,19 @@ function paintWeather(host, data, todayFallback = false) {
 
   const icon = el("span", "weather-icon", weatherIcon(text));
   icon.setAttribute("aria-hidden", "true");
-  host.className = "head-weather";
+  host.className = "head-weather is-toggle";
+  // 点开看白天 / 夜间 / 实况明细
+  state.headWeather = { data, todayFallback };
+  host.setAttribute("role", "button");
+  host.tabIndex = 0;
+  host.setAttribute("aria-haspopup", "true");
+  host.setAttribute("aria-expanded", "false");
   host.append(icon);
   // 方案里的天没写日期时，明确标出这是「今天」的天气，免得误读
   if (todayFallback) host.append(el("span", "weather-day", "今天"));
   host.append(el("strong", null, text));
   if (temp) host.append(el("span", "weather-temp", temp));
+  host.append(el("span", "weather-caret", "▾"));
   // 城市和风向放不进一行，收进 tooltip
   host.title = [data.city, shortDayDate(data.date), text, temp, wind].filter(Boolean).join(" ");
   host.setAttribute("aria-label", `天气：${host.title}`);
@@ -2139,6 +2285,82 @@ function paintWeather(host, data, todayFallback = false) {
 function joinWind(direction, power) {
   const parts = [direction, power ? `${power}级` : ""].filter(Boolean);
   return parts.join(" ");
+}
+
+/** 点开 / 收起天气明细；force=false 用于点外部或 Esc */
+function toggleWeatherPanel(force) {
+  const host = els.headWeather;
+  if (!host || !host.classList.contains("is-toggle")) return;
+  const next = typeof force === "boolean" ? force : !host.classList.contains("is-open");
+  host.classList.toggle("is-open", next);
+  host.setAttribute("aria-expanded", String(next));
+  if (!next) {
+    host.querySelector(".weather-panel")?.remove();
+    return;
+  }
+  if (host.querySelector(".weather-panel") || !state.headWeather) return;
+  host.append(buildWeatherPanel(state.headWeather));
+}
+
+/**
+ * 天气明细：高德预报只有「白天 / 夜间」两段，没有逐小时的上午 / 下午，
+ * 所以按白天（上午–下午）、夜间（晚上）展示；查询当天再补一条实况。
+ */
+function buildWeatherPanel(weather) {
+  const wrap = el("div", "weather-panel");
+  const day = weather?.data?.day;
+  const live = weather?.data?.live;
+  const head = [weather?.data?.city, shortDayDate(weather?.data?.date), day?.week]
+    .filter(Boolean)
+    .join(" · ");
+  wrap.append(el("p", "weather-panel-head", head || "天气"));
+
+  const list = el("ul", "weather-slots");
+  if (day) {
+    list.append(
+      weatherSlot("白天", "上午–下午", day.dayWeather, day.dayTempC, joinWind(day.dayWind, day.dayPower)),
+      weatherSlot("夜间", "晚上", day.nightWeather, day.nightTempC, joinWind(day.nightWind, day.nightPower)),
+    );
+  }
+  if (live) {
+    const extra = [
+      joinWind(live.windDirection, live.windPower),
+      live.humidity !== undefined ? `湿度 ${live.humidity}%` : "",
+    ]
+      .filter(Boolean)
+      .join(" · ");
+    list.append(
+      weatherSlot(
+        "实况",
+        live.reportTime ? `更新于 ${live.reportTime}` : "当前",
+        live.weather,
+        live.temperatureC,
+        extra,
+      ),
+    );
+  }
+  if (!list.childElementCount) {
+    wrap.append(el("p", "weather-panel-empty", "这天还没有预报（高德只提供未来 4 天）"));
+    return wrap;
+  }
+  wrap.append(list);
+  return wrap;
+}
+
+/** 一条天气：名称 + 图标 + 天气 + 温度，第二行是时段说明与风向风力 */
+function weatherSlot(name, hint, text, tempC, sub) {
+  const item = el("li", "weather-slot");
+  const main = el("div", "weather-slot-main");
+  main.append(
+    el("span", "weather-slot-name", name),
+    el("span", "weather-slot-icon", weatherIcon(text || "")),
+    el("strong", "weather-slot-text", text || "—"),
+    el("span", "weather-slot-temp", tempC === undefined ? "" : `${tempC}°`),
+  );
+  item.append(main);
+  const detail = [hint, sub].filter(Boolean).join(" · ");
+  if (detail) item.append(el("p", "weather-slot-sub", detail));
+  return item;
 }
 
 /** 交通方式 → 地图样式。颜色只有 6 种，打车与自驾共用一种，避免图上元素过杂 */
