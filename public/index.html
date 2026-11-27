@@ -22,6 +22,11 @@
       </div>
       <div class="topbar-right">
         <span class="conn" id="conn"><i class="dot"></i><span id="conn-text">连接中</span></span>
+        <span class="usage" id="usage" title="本次会话累计消耗的 token">0 tokens</span>
+        <div class="session-nav">
+          <button class="ghost-btn" id="session-list" type="button" aria-haspopup="true" aria-expanded="false" title="回到之前的会话">会话</button>
+          <div class="session-menu" id="session-menu" hidden></div>
+        </div>
         <button class="ghost-btn" id="new-session" type="button">新会话</button>
       </div>
     </header>
@@ -44,27 +49,44 @@
           </div>
         </div>
 
-        <form class="composer" id="composer">
-          <label class="sr-only" for="input">输入出行需求</label>
-          <textarea
-            id="input"
-            rows="1"
-            maxlength="4000"
-            placeholder="例如：周六去苏州一天，两个人，想逛园林和吃面，晚上回上海"
-          ></textarea>
-          <button class="send-btn" id="send" type="submit" aria-label="发送">
-            <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
-              <path d="M4 12l15-7-4.5 16L11 14l-7-2z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" />
-            </svg>
-          </button>
-        </form>
+        <div class="composer-dock">
+          <form class="composer" id="composer">
+            <div class="composer-field">
+              <label class="sr-only" for="input">输入出行需求</label>
+              <textarea
+                id="input"
+                rows="1"
+                maxlength="4000"
+                placeholder="例如：周六去苏州一天，两个人，想逛园林和吃面，晚上回上海"
+              ></textarea>
+            </div>
+            <div class="composer-actions">
+              <button
+                class="new-session-btn"
+                id="new-session-inline"
+                type="button"
+                aria-label="新会话"
+                title="新会话"
+              >
+                <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
+                  <path d="M8 3.2v9.6M3.2 8h9.6" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
+                </svg>
+              </button>
+              <button class="send-btn" id="send" type="submit" aria-label="发送">
+                <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">
+                  <path d="M4 12l15-7-4.5 16L11 14l-7-2z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" />
+                </svg>
+              </button>
+            </div>
+          </form>
+        </div>
       </section>
 
       <section class="result" aria-label="行程方案">
-        <div class="day-switch" id="day-switch" role="tablist" aria-label="切换天数" hidden></div>
-        <div class="map-card">
+        <div class="map-card" aria-label="行程地图">
           <div class="map-head">
-            <h3>行程地图</h3>
+            <div class="day-switch" id="day-switch" role="tablist" aria-label="切换天数" hidden></div>
+            <div class="head-weather" id="head-weather" hidden></div>
             <div class="map-legend" id="map-legend"></div>
           </div>
           <div class="map-stage" id="map-stage">

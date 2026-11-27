@@ -9,6 +9,14 @@ const WALK_LIMIT_METERS = 1_500;
 /** 单次最多计算的相邻路段数，防止多日行程一次打爆高德配额 */
 export const MAX_LEGS = 24;
 
+/** 驾车路线超过直线距离 4 倍、且多绕 3 公里以上，判定为绕行（终点多半在步行区） */
+const DETOUR_FACTOR = 4;
+const DETOUR_EXTRA_METERS = 3_000;
+/** 就近下车点：按直线距离比例从终点往起点方向回退，夹在 120–900 米之间 */
+const DROP_OFF_RATIOS = [0.2, 0.35];
+const DROP_OFF_MIN_METERS = 120;
+const DROP_OFF_MAX_METERS = 900;
+
 /** 地图上一种颜色对应的一小段：接驳步行、某条地铁线、打车全程等 */
 export type LegSegmentMode = "walk" | "bicycle" | "subway" | "bus" | "railway" | "taxi" | "driving";
 
@@ -115,6 +123,21 @@ export function inferTransportMode(straightMeters: number, hasCity: boolean): Tr
   return hasCity ? "subway" : "taxi";
 }
 
+/** 驾车路线是否绕得离谱：既明显超过直线距离，又多绕了足够长的路 */
+export function isDetourRoute(routeMeters: number, straightMeters: number): boolean {
+  return routeMeters > DETOUR_EXTRA_METERS && routeMeters > straightMeters * DETOUR_FACTOR;
+}
+
+/** 从终点沿直线往起点方向后退 meters 米，得到一个更可能停得下车的位置 */
+function shiftToward(from: LngLat, to: LngLat, meters: number): LngLat {
+  const total = distanceMeters(from, to) || 1;
+  const ratio = Math.min(0.6, meters / total);
+  return {
+    lng: to.lng + (from.lng - to.lng) * ratio,
+    lat: to.lat + (from.lat - to.lat) * ratio,
+  };
+}
+
 class LegPlanner {
   private readonly hubs = new Map<string, Promise<MetroHub | undefined>>();
   private readonly cityCodes = new Map<string, Promise<string | undefined>>();
@@ -171,12 +194,21 @@ class LegPlanner {
     from: TripStop,
     to: TripStop,
   ): Promise<LegResult | undefined> {
+    const straight = distanceMeters(from.location, to.location);
     const route = await this.amap.planRoute({
       origin: from.location,
       destination: to.location,
       mode: mode === "taxi" ? "driving" : mode,
     });
     if (!route || !route.polyline) return undefined;
+
+    // 外滩这类步行区里的终点，高德会把车导到几公里外再沿绿道绕回来，先试着就近下车
+    const detour = isDetourRoute(route.distanceMeters, straight);
+    if (detour) {
+      const dropOff = await this.dropOffLeg(mode, from, to, straight, route);
+      if (dropOff) return dropOff;
+    }
+
     return {
       mode,
       distanceMeters: route.distanceMeters,
@@ -191,6 +223,69 @@ class LegPlanner {
           durationSeconds: route.durationSeconds,
         },
       ],
+      // 找不到更好的下车点就照实说明，别让一条明显绕远的线看起来像正常路线
+      note: detour ? "高德给出的驾车路线绕行较远，终点可能要步行一段才能到" : undefined,
+    };
+  }
+
+  /**
+   * 驾车/打车路线的兜底：从终点往起点方向退一小段，让车停在最近的可行驶路口，
+   * 剩下的距离补一段步行。只有绕行明显更短时才采用，避免把正常路线也拆开。
+   */
+  private async dropOffLeg(
+    mode: PathTransportMode,
+    from: TripStop,
+    to: TripStop,
+    straight: number,
+    original: RoutePlan,
+  ): Promise<LegResult | undefined> {
+    let best: { drop: LngLat; drive: RoutePlan } | undefined;
+    for (const ratio of DROP_OFF_RATIOS) {
+      const meters = Math.min(DROP_OFF_MAX_METERS, Math.max(DROP_OFF_MIN_METERS, straight * ratio));
+      const drop = shiftToward(from.location, to.location, meters);
+      const drive = await this.amap.planRoute({
+        origin: from.location,
+        destination: drop,
+        mode: "driving",
+      });
+      if (!drive || !drive.polyline) continue;
+      if (drive.distanceMeters > original.distanceMeters * 0.4) continue;
+      if (!best || drive.distanceMeters < best.drive.distanceMeters) best = { drop, drive };
+      // 已经明显比原路线短，不必再多试一个更远的停车点
+      if (drive.distanceMeters <= original.distanceMeters * 0.25) break;
+    }
+    if (!best) return undefined;
+
+    const walk = await this.amap.planRoute({
+      origin: best.drop,
+      destination: to.location,
+      mode: "walking",
+    });
+    const walkMeters = walk?.distanceMeters ?? distanceMeters(best.drop, to.location);
+    const walkSeconds = walk?.durationSeconds ?? Math.round(walkMeters / 1.2);
+    const walkSegment: LegSegment = {
+      mode: "walk",
+      polyline: walk?.polyline ?? `${best.drop.lng},${best.drop.lat};${to.location.lng},${to.location.lat}`,
+      distanceMeters: walkMeters,
+      durationSeconds: walkSeconds,
+    };
+    const rideMeters = best.drive.distanceMeters;
+    const rideSeconds = best.drive.durationSeconds;
+    const rideSegment: LegSegment = {
+      mode: PATH_SEGMENT_MODES[mode],
+      polyline: best.drive.polyline,
+      distanceMeters: rideMeters,
+      durationSeconds: rideSeconds,
+    };
+
+    return {
+      mode,
+      distanceMeters: rideMeters + walkMeters,
+      durationSeconds: rideSeconds + walkSeconds,
+      costYuan: mode === "taxi" ? best.drive.costYuan : undefined,
+      polyline: `${rideSegment.polyline};${walkSegment.polyline}`,
+      segments: [rideSegment, walkSegment],
+      note: `终点在步行区，车辆只能到附近，下车后步行约 ${Math.max(50, Math.round(walkMeters / 50) * 50)} 米`,
     };
   }
 

@@ -8,16 +8,21 @@ import type { TripStoreEvent } from "../trip/store.js";
 import type { TripPlan, TripPlanPatch } from "../trip/types.js";
 import { planTripLegs, type PlanLegsResponse } from "../trip/legs.js";
 export type { LegSegment, PlanDayLegs, PlanLeg, PlanLegsResponse } from "../trip/legs.js";
+import { planDayWeather, type PlanDayWeather } from "../trip/weather.js";
 import { buildPlanArchive, type PlanArchive } from "./export-plan.js";
 
-/** 单个会话最多同时保留的方案数与闲置回收时间 */
+/** 最多同时保留几个会话；闲置多久回收（会话列表里能回看的窗口） */
 const MAX_SESSIONS = 8;
-const IDLE_TIMEOUT_MS = 30 * 60_000;
+const IDLE_TIMEOUT_MS = 2 * 60 * 60_000;
 const REPLAY_LIMIT = 400;
 const SWEEP_INTERVAL_MS = 5 * 60_000;
 
 /** 路线结果按 方案 id + revision 缓存，最多保留几份 */
 const MAX_LEG_CACHE = 16;
+
+/** 天气卡片按 方案 id + revision + 日期 缓存，预报一天更新几次，半小时后重查 */
+const MAX_WEATHER_CACHE = 24;
+const WEATHER_TTL_MS = 30 * 60_000;
 
 const TOOL_LABELS: Record<string, string> = {
   amap_geocode: "解析地点",
@@ -32,6 +37,13 @@ const TOOL_LABELS: Record<string, string> = {
   trip_render_map: "生成路线图",
 };
 
+/** 本次会话累计消耗的 token，来源是 Pi 会话统计 */
+export interface SessionUsage {
+  input: number;
+  output: number;
+  total: number;
+}
+
 /** 推给浏览器的 SSE 事件 */
 export type ServerEvent =
   | {
@@ -40,6 +52,7 @@ export type ServerEvent =
       busy: boolean;
       plans: TripPlan[];
       selectedPlanId: string | null;
+      usage: SessionUsage;
     }
   | { type: "status"; busy: boolean; note?: string }
   | { type: "assistant_start" }
@@ -49,6 +62,7 @@ export type ServerEvent =
   | { type: "tool_end"; toolCallId: string; toolName: string; ok: boolean; durationMs: number }
   | { type: "plan_saved"; plan: TripPlan }
   | { type: "plan_selected"; planId: string }
+  | { type: "usage"; usage: SessionUsage }
   | { type: "done" }
   | { type: "error"; message: string };
 
@@ -63,6 +77,17 @@ export class BusyError extends Error {
 export interface ChatHistoryItem {
   role: "user" | "assistant";
   text: string;
+}
+
+/** 会话列表里的一条：标题取第一条用户消息，够用来认出是哪次行程 */
+export interface SessionSummary {
+  id: string;
+  title: string;
+  /** ISO 时间，前端自己决定怎么显示 */
+  lastActive: string;
+  busy: boolean;
+  turns: number;
+  plans: number;
 }
 
 /**
@@ -82,6 +107,8 @@ export class WebSession {
   private readonly lastSyncedRevision = new Map<string, number>();
   private readonly legCache = new Map<string, PlanLegsResponse>();
   private readonly legInflight = new Map<string, Promise<PlanLegsResponse>>();
+  private readonly weatherCache = new Map<string, { at: number; value: PlanDayWeather }>();
+  private readonly weatherInflight = new Map<string, Promise<PlanDayWeather>>();
   private readonly exportCache = new Map<string, PlanArchive>();
   private readonly exportInflight = new Map<string, Promise<PlanArchive>>();
   private readonly unsubscribeAgent: () => void;
@@ -114,6 +141,7 @@ export class WebSession {
       busy: this.busy,
       plans: this.travel.tripStore.list(),
       selectedPlanId: this.travel.tripStore.getSelectedId(),
+      usage: this.tokenUsage(),
     });
     if (this.busy) {
       for (const event of this.replay) this.sendTo(res, event);
@@ -145,8 +173,15 @@ export class WebSession {
     } finally {
       this.busy = false;
       this.lastActive = Date.now();
+      this.broadcast({ type: "usage", usage: this.tokenUsage() });
       this.broadcast({ type: "status", busy: false });
     }
+  }
+
+  /** 本次会话累计 token：直接用 Pi 会话统计，避免自己累加漏掉重试与压缩 */
+  tokenUsage(): SessionUsage {
+    const { tokens } = this.travel.session.getSessionStats();
+    return { input: tokens.input, output: tokens.output, total: tokens.total };
   }
 
   selectPlan(planId: string): boolean {
@@ -172,6 +207,47 @@ export class WebSession {
     }));
   }
 
+  /**
+   * 点选地点时现查照片：先按坐标周边搜，再退回全国关键字搜；
+   * 首选 POI 没有图片时再拉一次详情。找不到地点返回 null。
+   */
+  async findStopPhoto(
+    name: string,
+    city: string | undefined,
+    location: { lng: number; lat: number } | undefined,
+  ): Promise<{ name: string; address: string; photoUrl?: string } | null> {
+    const pickBest = <T extends { name: string }>(pois: T[]): T | undefined => {
+      const target = name.trim();
+      return (
+        pois.find((poi) => poi.name === target) ??
+        pois.find((poi) => poi.name.includes(target) || target.includes(poi.name)) ??
+        pois[0]
+      );
+    };
+
+    let poi = location
+      ? pickBest(
+          await this.travel.amap.searchAround({
+            location,
+            keywords: name,
+            radiusMeters: 800,
+            limit: 8,
+          }),
+        )
+      : undefined;
+    if (!poi) {
+      poi = pickBest(await this.travel.amap.searchText({ keywords: name, city, limit: 8 }));
+    }
+    if (!poi) return null;
+
+    if (!poi.photoUrl) {
+      const detail = await this.travel.amap.poiDetail(poi.id);
+      if (detail?.photoUrl) poi = detail;
+    }
+
+    return { name: poi.name, address: poi.address ?? "", photoUrl: poi.photoUrl };
+  }
+
   /** 从 Pi 会话里抽取纯文本对话，供页面刷新后恢复上下文 */
   history(): ChatHistoryItem[] {
     const items: ChatHistoryItem[] = [];
@@ -190,6 +266,21 @@ export class WebSession {
       }
     }
     return items;
+  }
+
+  /** 会话列表用的概要：拿第一条用户消息当标题，够认出是哪次行程 */
+  summary(): SessionSummary {
+    const history = this.history();
+    const first = history.find((item) => item.role === "user");
+    const text = (first?.text ?? "").replace(/\s+/g, " ").trim();
+    return {
+      id: this.id,
+      title: text ? (text.length > 32 ? `${text.slice(0, 32)}…` : text) : "新会话",
+      lastActive: new Date(this.lastActive).toISOString(),
+      busy: this.busy,
+      turns: history.filter((item) => item.role === "user").length,
+      plans: this.travel.tripStore.list().length,
+    };
   }
 
   /**
@@ -228,6 +319,44 @@ export class WebSession {
       const oldest = this.legCache.keys().next().value;
       if (!oldest) break;
       this.legCache.delete(oldest);
+    }
+  }
+
+  /**
+   * 地图左上角卡片要的天气：按方案城市和指定日期查高德预报。
+   * 同一方案版本 + 日期在半小时内复用结果，避免每次切天数都打高德接口。
+   */
+  async planWeather(planId: string, date?: string): Promise<PlanDayWeather> {
+    const plan = this.travel.tripStore.get(planId);
+    if (!plan) throw new Error(`方案 ${planId} 不存在`);
+
+    const key = `${planId}:${plan.revision}:${date ?? "today"}`;
+    const cached = this.weatherCache.get(key);
+    if (cached && Date.now() - cached.at < WEATHER_TTL_MS) return cached.value;
+
+    const running = this.weatherInflight.get(key);
+    if (running) return running;
+
+    const task = planDayWeather(this.travel.amap, plan, date)
+      .then((value) => {
+        this.weatherCache.set(key, { at: Date.now(), value });
+        this.pruneWeatherCache(plan.id, key);
+        return value;
+      })
+      .finally(() => this.weatherInflight.delete(key));
+    this.weatherInflight.set(key, task);
+    return task;
+  }
+
+  private pruneWeatherCache(planId: string, keepKey: string): void {
+    const prefix = `${planId}:`;
+    for (const key of [...this.weatherCache.keys()]) {
+      if (key.startsWith(prefix) && key !== keepKey) this.weatherCache.delete(key);
+    }
+    while (this.weatherCache.size > MAX_WEATHER_CACHE) {
+      const oldest = this.weatherCache.keys().next().value;
+      if (!oldest) break;
+      this.weatherCache.delete(oldest);
     }
   }
 
@@ -393,6 +522,11 @@ export class SessionManager {
 
   get(sessionId: string): WebSession | undefined {
     return this.sessions.get(sessionId);
+  }
+
+  /** 最近活跃的会话排在前面，供前端「会话」列表展示 */
+  list(): WebSession[] {
+    return [...this.sessions.values()].sort((a, b) => b.lastActive - a.lastActive);
   }
 
   remove(sessionId: string): void {

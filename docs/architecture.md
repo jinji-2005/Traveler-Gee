@@ -89,27 +89,33 @@
 
 `src/server/` 是一层薄 HTTP 服务，直接复用 `createTravelSession`：每个浏览器会话拥有独立的
 Agent、对话上下文和 `TripPlanStore`，刷新页面只重连 SSE，不会丢上下文。
+最多同时保留 8 个会话（超出按最久未活跃回收），闲置 2 小时后清理，进程重启即全部丢失。
+新建会话不会删掉旧会话，顶栏「会话」下拉可以随时切回去。
 
 | 路由 | 作用 |
 |---|---|
+| `GET /api/sessions` | 列出内存里最近的会话：标题取首条用户消息、对话轮次、方案数、最近活跃时间；顶栏「会话」下拉据此切回 |
 | `POST /api/sessions` | 新建会话，返回 `sessionId` |
 | `GET /api/sessions/:id` | 恢复会话：方案、当前选中项与纯文本对话历史 |
-| `GET /api/sessions/:id/events` | SSE 事件流：`ready` / `delta` / `tool_start` / `tool_end` / `plan_saved` / `done` |
+| `GET /api/sessions/:id/events` | SSE 事件流：`ready` / `delta` / `tool_start` / `tool_end` / `plan_saved` / `usage` / `done` |
 | `POST /api/sessions/:id/messages` | 发送消息，立即返回 202，回复通过 SSE 流式推送 |
 | `POST /api/sessions/:id/plans/:planId/select` | 标记当前采纳的方案 |
 | `PATCH /api/sessions/:id/plans/:planId` | 用户在网页上编辑方案（预算/停靠点），并把新版本同步给 Agent |
 | `GET /api/sessions/:id/plans/:planId/legs` | 按每站 `arriveBy` 规划相邻停靠点的真实路线，拆成分段（步行接驳 / 地铁线 / 公交 / 打车 / 铁路），带线路名、上下车站、进出站口、耗时与费用；按 revision 缓存 |
+| `GET /api/sessions/:id/plans/:planId/weather?date=YYYY-MM-DD` | 行程地图标题栏、天数页签右侧的天气：用方案第一个停靠点反查城市 adcode，按日期取高德预报（当天附实况）；按 revision + 日期缓存半小时 |
 | `GET /api/sessions/:id/plans/:planId/export` | 一键下载 zip：每天一张路线图 PNG + 行程方案 Markdown/JSON |
 | `PATCH /api/sessions/:id/plans/:planId` | 编辑方案：标题 / 摘要 / 总预算 / 停靠点，校验后写回并同步给 Agent |
 | `GET /api/sessions/:id/places?q=&city=` | 「添加地点」时搜索候选 POI（只返回名称、地址、坐标） |
-| `DELETE /api/sessions/:id` | 结束时释放 Agent |
+| `GET /api/sessions/:id/stops/photo?name=&location=&city=` | 点选地点时现查高德 POI 实景图（周边搜 → 全国搜 → 详情兜底） |
+| `DELETE /api/sessions/:id` | 显式删除会话并释放 Agent；新建会话不再自动删旧会话 |
 | `GET /api/config` | 下发浏览器地图所需的 JS API Key（不含模型 Key 与 Web 服务 Key） |
 | `GET /data/*` | 托管 `data/` 下的静态地图等运行期产物 |
 
 前端在 `public/`：原生 HTML/CSS/JS 单页，无构建、无框架。左侧对话消费 SSE；
+顶部栏的 `已连接` 旁边显示本次会话累计 token（取自 Pi 的会话统计，整轮结束后随 `usage` 事件刷新）。
 右侧地图优先使用高德 JS API（`AMAP_JS_KEY`），未配置或加载失败时自动降级为 SVG 坐标示意图，
 因此没有第二个 Key 也能完整演示。行程卡片来自 `trip_save_plan` 写入的结构化数据，
-并支持直接编辑：时间、名称、停留时长、备注、增删与排序、总预算；
+并支持直接编辑：时间、名称、备注、增删与排序、总预算；
 停止输入 700ms 后 PATCH 保存，标题旁显示「保存中 / 已同步 / 保存失败」。
 
 **布局以地图为主**：左侧窄栏是对话输入，中间大面积是地图，右侧是方案列表。
