@@ -204,3 +204,29 @@ test("Web 服务：未知方案的路线接口返回 404", async () => {
     server.close();
   }
 });
+
+test("Web 服务：地点图片接口参数校验", async () => {
+  const server = await startTestServer();
+  try {
+    const created = (await (await fetch(`${server.base}/api/sessions`, { method: "POST" })).json()) as {
+      sessionId: string;
+    };
+
+    const missingSession = await fetch(
+      `${server.base}/api/sessions/nope/places/photo?name=外滩&location=121.49,31.23`,
+    );
+    assert.equal(missingSession.status, 404);
+
+    const missingName = await fetch(
+      `${server.base}/api/sessions/${created.sessionId}/places/photo?location=121.49,31.23`,
+    );
+    assert.equal(missingName.status, 400);
+
+    const badLocation = await fetch(
+      `${server.base}/api/sessions/${created.sessionId}/places/photo?name=外滩&location=abc`,
+    );
+    assert.equal(badLocation.status, 400);
+  } finally {
+    server.close();
+  }
+});

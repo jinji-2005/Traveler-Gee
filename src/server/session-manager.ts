@@ -3,12 +3,14 @@ import type { Response } from "express";
 import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent";
 import { createTravelSession, type TravelSession } from "../agent/session.js";
 import { WEB_SURFACE_PROMPT } from "../agent/system-prompt.js";
+import type { LngLat } from "../amap/types.js";
 import type { AppConfig } from "../config.js";
 import type { TripStoreEvent } from "../trip/store.js";
 import type { TripPlan, TripPlanPatch } from "../trip/types.js";
 import { planTripLegs, type PlanLegsResponse } from "../trip/legs.js";
 export type { LegSegment, PlanDayLegs, PlanLeg, PlanLegsResponse } from "../trip/legs.js";
 import { buildPlanArchive, type PlanArchive } from "./export-plan.js";
+import { pickPhotoPoi, type PlacePhoto } from "./place-photo.js";
 
 /** 单个会话最多同时保留的方案数与闲置回收时间 */
 const MAX_SESSIONS = 8;
@@ -84,6 +86,9 @@ export class WebSession {
   private readonly legInflight = new Map<string, Promise<PlanLegsResponse>>();
   private readonly exportCache = new Map<string, PlanArchive>();
   private readonly exportInflight = new Map<string, Promise<PlanArchive>>();
+  /** 地点图片按「名称 + 坐标」缓存，避免每次点击都打高德 */
+  private readonly photoCache = new Map<string, PlacePhoto | null>();
+  private readonly photoInflight = new Map<string, Promise<PlacePhoto | null>>();
   private readonly unsubscribeAgent: () => void;
   private readonly unsubscribeStore: () => void;
 
@@ -170,6 +175,59 @@ export class WebSession {
       address: poi.address ?? "",
       location: poi.location,
     }));
+  }
+
+  /**
+   * 按「地点名 + 坐标」查高德 POI 图片，供地图点击时展示。
+   * 优先周边搜索（避免同名异地），找不到再退回关键词搜索；同一地点在会话内缓存。
+   */
+  async photoForPlace(name: string, location: LngLat): Promise<PlacePhoto | null> {
+    const key = `${name}|${location.lng.toFixed(5)},${location.lat.toFixed(5)}`;
+    if (this.photoCache.has(key)) return this.photoCache.get(key) ?? null;
+    const inflight = this.photoInflight.get(key);
+    if (inflight) return inflight;
+
+    const task = (async () => {
+      try {
+        // 周边搜索负责消歧，关键词搜索负责找到「同名」主 POI；
+        // 两边都查再按「同名优先、距离次之」挑，避免把「人民广场」配成「地铁站 20 号口」。
+        const [aroundResult, textResult] = await Promise.allSettled([
+          this.travel.amap.searchAround({
+            location,
+            keywords: name,
+            radiusMeters: 1200,
+            limit: 10,
+          }),
+          this.travel.amap.searchText({ keywords: name, limit: 10 }),
+        ]);
+        if (aroundResult.status === "rejected" && textResult.status === "rejected") {
+          throw aroundResult.reason;
+        }
+        const pois = [
+          ...(aroundResult.status === "fulfilled" ? aroundResult.value : []),
+          ...(textResult.status === "fulfilled" ? textResult.value : []),
+        ];
+        return this.rememberPhoto(
+          key,
+          pickPhotoPoi(pois, location, { preferredName: name }) ?? null,
+        );
+      } finally {
+        this.photoInflight.delete(key);
+      }
+    })();
+
+    this.photoInflight.set(key, task);
+    return task;
+  }
+
+  /** 会话内只保留最近 100 条图片结果，避免长会话无限增长 */
+  private rememberPhoto(key: string, photo: PlacePhoto | null): PlacePhoto | null {
+    this.photoCache.set(key, photo);
+    if (this.photoCache.size > 100) {
+      const oldest = this.photoCache.keys().next().value;
+      if (oldest !== undefined) this.photoCache.delete(oldest);
+    }
+    return photo;
   }
 
   /** 从 Pi 会话里抽取纯文本对话，供页面刷新后恢复上下文 */

@@ -102,6 +102,7 @@ Agent、对话上下文和 `TripPlanStore`，刷新页面只重连 SSE，不会�
 | `GET /api/sessions/:id/plans/:planId/export` | 一键下载 zip：每天一张路线图 PNG + 行程方案 Markdown/JSON |
 | `PATCH /api/sessions/:id/plans/:planId` | 编辑方案：标题 / 摘要 / 总预算 / 停靠点，校验后写回并同步给 Agent |
 | `GET /api/sessions/:id/places?q=&city=` | 「添加地点」时搜索候选 POI（只返回名称、地址、坐标） |
+| `GET /api/sessions/:id/places/photo?name=&location=` | 按地点名 + 坐标查高德 POI 图片（地图点击地点时展示） |
 | `DELETE /api/sessions/:id` | 结束时释放 Agent |
 | `GET /api/config` | 下发浏览器地图所需的 JS API Key（不含模型 Key 与 Web 服务 Key） |
 | `GET /data/*` | 托管 `data/` 下的静态地图等运行期产物 |
@@ -125,6 +126,10 @@ Agent、对话上下文和 `TripPlanStore`，刷新页面只重连 SSE，不会�
 地图与表单是联动的：点击地图标号会高亮并滚动到对应表单行，点击表单行会把地图移到该点；
 标号颜色按天区分。SVG 降级模式下支持滚轮缩放、拖拽平移、双击复位。
 只有在增删或排序地点时才重绘地图，修改文字不会重置视野。
+
+**地点图片**：点击地图标号（或 SVG 降级点）会请求 `places/photo`，服务端把「周边搜索 + 关键词搜索」的候选合并，
+按「封面图 → 同名 → 距离」挑最近的 POI，图片弹在地图左上角。只接受高德图片域名，找不到时明确显示「暂无图片」；
+同一地点按「名称 + 坐标」在会话内缓存，避免每次点击都打高德。
 
 ### 5.2 行程状态（已实现）
 

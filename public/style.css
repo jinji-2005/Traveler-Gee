@@ -2095,3 +2095,94 @@ button {
   border-color: var(--accent);
   color: var(--accent-deep);
 }
+
+/* ---------- 地点图片卡片 ---------- */
+.map-card {
+  position: relative;
+}
+
+.place-photo {
+  position: absolute;
+  top: 54px;
+  left: 18px;
+  z-index: 20;
+  width: min(260px, calc(100% - 36px));
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  box-shadow: 0 16px 32px -22px rgba(35, 32, 28, 0.65);
+  overflow: hidden;
+  animation: photo-in 0.18s ease;
+}
+.place-photo[hidden] {
+  display: none;
+}
+
+.place-photo-img {
+  display: block;
+  width: 100%;
+  height: 150px;
+  object-fit: cover;
+  background: var(--paper-2);
+}
+.place-photo-img[hidden] {
+  display: none;
+}
+
+.place-photo-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 10px 10px;
+}
+.place-photo-body strong {
+  font-size: 13px;
+  line-height: 1.35;
+}
+.place-photo-body span {
+  font-size: 11px;
+  color: var(--muted);
+}
+.place-photo-note {
+  margin: 4px 0 0;
+  font-size: 10.5px;
+  color: var(--muted);
+  line-height: 1.45;
+}
+
+.place-photo-close {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  z-index: 2;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.75);
+  background: rgba(35, 32, 28, 0.55);
+  color: #fff;
+  font-size: 15px;
+  line-height: 1;
+  display: grid;
+  place-items: center;
+}
+.place-photo-close:hover {
+  background: rgba(35, 32, 28, 0.8);
+}
+
+@keyframes photo-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .place-photo {
+    animation: none;
+  }
+}

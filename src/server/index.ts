@@ -2,6 +2,7 @@ import express, { type Express, type NextFunction, type Request, type Response }
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { loadAppConfig, type AppConfig } from "../config.js";
+import { parseLngLat } from "../amap/normalize.js";
 import { BusyError, SessionManager } from "./session-manager.js";
 import { parsePlanPatch } from "./plan-patch.js";
 
@@ -191,6 +192,40 @@ export function createWebApp(options: { config: AppConfig }): WebApp {
         );
         res.setHeader("Content-Length", String(archive.buffer.length));
         res.end(archive.buffer);
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  app.get(
+    "/api/sessions/:id/places/photo",
+    async (req: Request, res: Response, next: NextFunction) => {
+      const sessionId = routeParam(req, "id");
+      const session = sessionId ? manager.get(sessionId) : undefined;
+      if (!session) {
+        res.status(404).json({ error: "会话不存在或已过期，请刷新页面" });
+        return;
+      }
+      const name = typeof req.query.name === "string" ? req.query.name.trim() : "";
+      if (!name) {
+        res.status(400).json({ error: "缺少地点名称 name" });
+        return;
+      }
+      if (name.length > 60) {
+        res.status(400).json({ error: "地点名称最长 60 字" });
+        return;
+      }
+      const locationText = typeof req.query.location === "string" ? req.query.location.trim() : "";
+      const location = parseLngLat(locationText);
+      if (!location) {
+        res.status(400).json({ error: "location 必须是「经度,纬度」" });
+        return;
+      }
+
+      try {
+        const photo = await session.photoForPlace(name, location);
+        res.json({ photo });
       } catch (error) {
         next(error);
       }

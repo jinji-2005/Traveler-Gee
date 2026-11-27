@@ -21,6 +21,12 @@ const els = {
   planBody: document.getElementById("plan-body"),
   planCount: document.getElementById("plan-count"),
   toast: document.getElementById("toast"),
+  placePhoto: document.getElementById("place-photo"),
+  placePhotoImg: document.getElementById("place-photo-img"),
+  placePhotoName: document.getElementById("place-photo-name"),
+  placePhotoAddr: document.getElementById("place-photo-addr"),
+  placePhotoNote: document.getElementById("place-photo-note"),
+  placePhotoClose: document.getElementById("place-photo-close"),
 };
 
 const state = {
@@ -61,6 +67,10 @@ const state = {
   pinPoints: [],
   selectedLegKey: null,
   labelFrame: null,
+  /** 地点图片：按「名称 + 坐标」缓存；photoToken 用于丢弃过期的并发响应 */
+  photoCache: new Map(),
+  photoToken: 0,
+  photoStop: null,
 };
 
 const welcomeHTML = els.log.innerHTML;
@@ -421,6 +431,12 @@ function bindEvents() {
     const stop = event.target.closest(".stop");
     if (stop) focusStop(stop.dataset.stopId);
   });
+
+  els.placePhotoClose.addEventListener("click", closePlacePhoto);
+  els.placePhotoImg.addEventListener("error", () => {
+    els.placePhotoImg.hidden = true;
+    els.placePhotoNote.textContent = "图片加载失败，可能已被高德下架";
+  });
 }
 
 async function send(rawText) {
@@ -468,6 +484,7 @@ function getActivePlan() {
 }
 
 function selectPlan(planId, notifyServer) {
+  closePlacePhoto();
   state.activePlanId = planId;
   state.activeDayIndex = 0;
   state.selectedStopId = null;
@@ -623,6 +640,7 @@ function renderDaySwitch(plan) {
     if (day.date) tab.append(el("span", "day-tab-date", day.date));
     tab.addEventListener("click", () => {
       if (state.activeDayIndex === dayIndex) return;
+      closePlacePhoto();
       state.activeDayIndex = dayIndex;
       state.selectedLegKey = null;
       renderPlans();
@@ -1348,6 +1366,7 @@ function selectStop(stopId) {
       300,
     );
   }
+  if (stop) void showPlacePhoto(stop);
 }
 
 function focusStop(stopId) {
@@ -1361,6 +1380,81 @@ function findStop(plan, stopId) {
     }
   }
   return null;
+}
+
+/* ---------------- 地点图片 ---------------- */
+
+function photoKey(stop) {
+  return `${stop.name}|${stop.location.lng.toFixed(5)},${stop.location.lat.toFixed(5)}`;
+}
+
+/** 地图上点击某个地点：查高德 POI 图片并弹在图上；同一地点命中缓存 */
+async function showPlacePhoto(stop) {
+  if (!state.sessionId || !stop) return;
+  state.photoStop = stop;
+  const token = ++state.photoToken;
+  openPhotoPanel(stop);
+
+  const cached = state.photoCache.get(photoKey(stop));
+  if (cached !== undefined) {
+    renderPhotoPanel(cached);
+    return;
+  }
+
+  try {
+    const params = new URLSearchParams({
+      name: stop.name,
+      location: `${stop.location.lng},${stop.location.lat}`,
+    });
+    const data = await fetchJson(`/api/sessions/${state.sessionId}/places/photo?${params}`);
+    if (token !== state.photoToken) return;
+    const photo = data.photo ?? null;
+    state.photoCache.set(photoKey(stop), photo);
+    renderPhotoPanel(photo);
+  } catch {
+    if (token !== state.photoToken) return;
+    renderPhotoPanel(null, "图片加载失败，请稍后再试");
+  }
+}
+
+function openPhotoPanel(stop) {
+  if (!els.placePhoto) return;
+  els.placePhoto.hidden = false;
+  els.placePhoto.classList.add("is-loading");
+  els.placePhotoName.textContent = stop.name;
+  els.placePhotoAddr.textContent = "";
+  els.placePhotoImg.hidden = true;
+  els.placePhotoImg.removeAttribute("src");
+  els.placePhotoNote.textContent = "正在查找地点图片…";
+}
+
+function renderPhotoPanel(photo, error) {
+  if (!els.placePhoto) return;
+  els.placePhoto.classList.remove("is-loading");
+  if (!photo) {
+    els.placePhotoImg.hidden = true;
+    els.placePhotoNote.textContent = error ?? "高德暂无该地点的图片";
+    return;
+  }
+  els.placePhotoName.textContent = photo.name;
+  els.placePhotoAddr.textContent = photo.address ?? "";
+  els.placePhotoImg.hidden = false;
+  els.placePhotoImg.src = photo.photoUrl;
+  els.placePhotoImg.alt = `${photo.name} 的图片`;
+  els.placePhotoNote.textContent =
+    photo.distanceMeters > 0
+      ? `距所选地点约 ${photo.distanceMeters} 米 · 图片来自高德`
+      : "图片来自高德";
+}
+
+function closePlacePhoto() {
+  if (!els.placePhoto) return;
+  state.photoToken += 1;
+  state.photoStop = null;
+  els.placePhoto.hidden = true;
+  els.placePhoto.classList.remove("is-loading");
+  els.placePhotoImg.removeAttribute("src");
+  els.placePhotoImg.hidden = true;
 }
 
 /* ---------------- 地图 ---------------- */
@@ -1423,6 +1517,7 @@ function renderMap() {
 }
 
 function showMapPlaceholder() {
+  closePlacePhoto();
   els.mapStage.innerHTML = `
     <div class="map-placeholder">
       <svg viewBox="0 0 48 48" width="42" height="42" aria-hidden="true">
@@ -2371,6 +2466,8 @@ function setupSvgPanZoom(svg) {
 /* ---------------- 杂项 ---------------- */
 
 function resetUi() {
+  closePlacePhoto();
+  state.photoCache.clear();
   if (state.eventSource) {
     state.eventSource.close();
     state.eventSource = null;
