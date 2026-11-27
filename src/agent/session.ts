@@ -14,6 +14,7 @@ import type { TravelProviders } from "../providers/types.js";
 import { loadAppConfig, type AppConfig } from "../config.js";
 import { createTravelTools, loadSkillInstructions } from "../skills/index.js";
 import { TripPlanStore } from "../trip/store.js";
+import { detectOutOfScope, OUT_OF_SCOPE_REPLY } from "../utils/scope.js";
 import { createModelRuntime, resolveModel } from "./model.js";
 import { TRAVEL_AGENT_SYSTEM_PROMPT } from "./system-prompt.js";
 
@@ -33,6 +34,11 @@ export interface CreateTravelSessionOptions {
   extraTools?: ToolDefinition[];
 }
 
+/** 一次用户提问的结果；refused 有值时说明被能力边界拦下，没有走模型 */
+export interface TravelPromptResult {
+  refused?: string;
+}
+
 export interface TravelSession {
   session: AgentSession;
   config: AppConfig;
@@ -40,7 +46,7 @@ export interface TravelSession {
   tools: ToolDefinition[];
   tripStore: TripPlanStore;
   planning: PlanningRoutes;
-  prompt(text: string, signal?: AbortSignal): Promise<void>;
+  prompt(text: string, signal?: AbortSignal): Promise<TravelPromptResult>;
   dispose(): void;
 }
 
@@ -113,6 +119,9 @@ export async function createTravelSession(
     planning,
     async prompt(text, signal) {
       signal?.throwIfAborted();
+      // 能力边界的第一道闸：越界问题不发给模型，直接回固定话术。
+      // 提示词和工具层还会各自兜一层，这里保证「直接明确拒绝」不依赖模型发挥。
+      if (detectOutOfScope(text)) return { refused: OUT_OF_SCOPE_REPLY };
       await session.sendCustomMessage({
         customType: "travel_workspace",
         display: false,
@@ -120,6 +129,7 @@ export async function createTravelSession(
       }, { deliverAs: "nextTurn" });
       signal?.throwIfAborted();
       await withAmapTurnBudget(config.amap.turnRequestLimit ?? 48, () => session.prompt(text));
+      return {};
     },
     dispose: () => session.dispose(),
   };

@@ -35,8 +35,9 @@ function attachPrinter(session: AgentSession): () => void {
 
 async function runPrompt(session: TravelSession, prompt: string): Promise<void> {
   try {
-    await session.prompt(prompt);
-    stdout.write("\n");
+    const result = await session.prompt(prompt);
+    // 越界问题没有走模型，回复是固定的边界话术
+    stdout.write(result.refused ? `${result.refused}\n` : "\n");
   } catch (error) {
     stdout.write(`\n[错误] ${error instanceof Error ? error.message : String(error)}\n`);
   }

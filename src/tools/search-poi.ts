@@ -1,6 +1,7 @@
 import { defineTool } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import type { PlaceProvider } from "../providers/types.js";
+import { detectOutOfScopePlace, scopeErrorMessage } from "../utils/scope.js";
 import { categoryToType, poiCategorySchema } from "./poi-categories.js";
 import { jsonResult } from "./result.js";
 
@@ -19,6 +20,12 @@ export function createSearchPoiTool(amap: PlaceProvider) {
       ),
     }),
     async execute(_toolCallId, params) {
+      // 境外城市和以境外地名开头的关键词直接报边界，「日本料理」这类餐饮词不算
+      const hit =
+        detectOutOfScopePlace(params.keywords) ??
+        (params.city ? detectOutOfScopePlace(params.city) : null);
+      if (hit) throw new Error(scopeErrorMessage(hit));
+
       const category = params.category ?? "any";
       const pois = await amap.searchText({
         keywords: params.keywords,

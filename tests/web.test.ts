@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { PROJECT_ROOT, type AppConfig } from "../src/config.js";
 import { createWebApp } from "../src/server/index.js";
+import { OUT_OF_SCOPE_REPLY } from "../src/utils/scope.js";
 
 async function startTestServer(providers?: TravelProviders) {
   const dataDir = await mkdtemp(join(tmpdir(), "travel-web-"));
@@ -306,6 +307,7 @@ test("只停止指定回合，工具退出后推送 interrupted 并接受下一�
     session.travel.prompt = async (_text, signal) => {
       turnSignal = signal;
       await new Promise<void>((resolve) => { finish = resolve; });
+      return {};
     };
     session.travel.session.abort = async () => { abortCalls += 1; };
     const post = (suffix: string, body: object) => fetch(root + "/messages" + suffix, {
@@ -506,6 +508,35 @@ test("Web 服务：新建会话不会销毁旧会话，列表接口给出概要"
     assert.equal(resumed.status, 200);
     const resumedData = (await resumed.json()) as { sessionId: string };
     assert.equal(resumedData.sessionId, first.sessionId);
+  } finally {
+    server.close();
+  }
+});
+
+test("Web 服务：境外行程被前置拦截，回复与历史都不走模型", async () => {
+  const server = await startTestServer();
+  try {
+    const session = await server.manager.create();
+    const root = `${server.base}/api/sessions/${session.id}`;
+    const question = "帮我规划东京五日游";
+
+    const sent = await fetch(`${root}/messages`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text: question }),
+    });
+    assert.equal(sent.status, 202);
+
+    const detail = (await (await fetch(root)).json()) as {
+      history: Array<{ role: string; text: string }>;
+    };
+    assert.deepEqual(detail.history, [
+      { role: "user", text: question },
+      { role: "assistant", text: OUT_OF_SCOPE_REPLY },
+    ]);
+
+    // 拦截不产生 Pi 消息，所以下一轮正常提问时上下文仍是干净的
+    assert.equal(session.travel.session.messages.length, 0);
   } finally {
     server.close();
   }
