@@ -1,3 +1,5 @@
+import { WorkspaceConflictError } from "../trip/store.js";
+import { parseWorkspacePatch } from "./workspace-patch.js";
 import express, { type Express, type NextFunction, type Request, type Response } from "express";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -73,6 +75,34 @@ export function createWebApp(options: { config: AppConfig }): WebApp {
       selectedPlanId: session.travel.tripStore.getSelectedId(),
       history: session.history(),
     });
+  });
+
+  app.get("/api/sessions/:id/workspace", (req, res) => {
+    const session = manager.get(routeParam(req, "id") ?? "");
+    if (!session) {
+      res.status(404).json({ error: "会话不存在或已过期" });
+      return;
+    }
+    res.json(session.travel.tripStore.snapshot());
+  });
+
+  app.patch("/api/sessions/:id/workspace", (req, res) => {
+    const session = manager.get(routeParam(req, "id") ?? "");
+    if (!session) {
+      res.status(404).json({ error: "会话不存在或已过期" });
+      return;
+    }
+    if (session.busy) {
+      res.status(409).json({ error: "上一条消息还在处理中，请稍候" });
+      return;
+    }
+    try {
+      const { revision, ...patch } = parseWorkspacePatch(req.body);
+      res.json(session.travel.tripStore.updateWorkspace(patch, revision));
+    } catch (error) {
+      res.status(error instanceof WorkspaceConflictError ? 409 : 400)
+        .json({ error: error instanceof Error ? error.message : "旅行状态更新失败" });
+    }
   });
 
   app.get("/api/sessions/:id/events", (req: Request, res: Response) => {
@@ -229,6 +259,10 @@ export function createWebApp(options: { config: AppConfig }): WebApp {
     const session = sessionId ? manager.get(sessionId) : undefined;
     if (!session) {
       res.status(404).json({ error: "会话不存在或已过期，请刷新页面" });
+      return;
+    }
+    if (session.busy) {
+      res.status(409).json({ error: "上一条消息还在处理中，请稍候" });
       return;
     }
     if (!planId || !session.selectPlan(planId)) {
