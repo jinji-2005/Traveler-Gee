@@ -31,6 +31,8 @@ export function createTripPlanTool(store: TripPlanStore) {
           date: Type.Optional(Type.String({ description: "日期 YYYY-MM-DD，未知时省略" })),
           stops: Type.Array(
             Type.Object({
+              id: Type.Optional(Type.String({ description: "修改已有停留点时保留原 id" })),
+              locked: Type.Optional(Type.Boolean({ description: "用户明确指定的固定活动" })),
               time: Type.String({ description: "建议到达时间，HH:mm" }),
               name: Type.String({ maxLength: 60, description: "地点名称，用高德返回的名称" }),
               location: Type.String({ description: "坐标「经度,纬度」，GCJ-02" }),
@@ -74,6 +76,8 @@ type TripPlanParams = {
     label: string;
     date?: string;
     stops: Array<{
+      id?: string;
+      locked?: boolean;
       time: string;
       name: string;
       location: string;
@@ -119,6 +123,8 @@ function normalizeDraft(params: TripPlanParams): TripPlanDraft {
           const name = stop.name.trim();
           if (!name) throw new Error(`${where}缺少名称`);
           return {
+            id: stop.id,
+            locked: stop.locked,
             time: stop.time,
             name,
             location,

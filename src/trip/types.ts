@@ -14,6 +14,7 @@ export interface TripStop {
   kind: TripStopKind;
   /** 建议停留时长（分钟） */
   stayMinutes?: number;
+  locked?: boolean;
   note?: string;
 }
 
@@ -56,6 +57,7 @@ export interface TripPlanDraft {
       location: LngLat;
       kind?: TripStopKind;
       stayMinutes?: number;
+      locked?: boolean;
       note?: string;
     }>;
   }>;

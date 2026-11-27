@@ -1,3 +1,4 @@
+import { assertDayTimes, assertLockedStops } from "../planning/validate.js";
 import { randomUUID } from "node:crypto";
 import type { TripDay, TripPlan, TripPlanDraft, TripPlanPatch, TravelWorkspace, TripRequirements, SavedPlace } from "./types.js";
 
@@ -111,7 +112,7 @@ export class TripPlanStore {
       title: draft.title,
       summary: draft.summary,
       budgetYuan: draft.budgetYuan,
-      days: buildDays(id, draft.days),
+      days: buildDays(id, draft.days, existing),
       revision: (existing?.revision ?? 0) + 1,
       createdAt: existing?.createdAt ?? now,
       updatedAt: now,
@@ -203,7 +204,8 @@ function buildDays(
 ): TripDay[] {
   const seen = new Set<string>();
 
-  return days.map((day, dayIndex) => ({
+  const locked = new Set(existing?.days.flatMap((day) => day.stops.filter((stop) => stop.locked).map((stop) => stop.id)));
+  const result = days.map((day, dayIndex) => ({
     label: day.label,
     date: day.date,
     stops: day.stops.map((stop, stopIndex) => {
@@ -211,7 +213,7 @@ function buildDays(
       if (!id) {
         id = `${planId}:d${dayIndex}:s${stopIndex}`;
       }
-      if (seen.has(id)) {
+      if (seen.has(id) || (!stop.id && locked.has(id))) {
         id = `${id}-${randomUUID().slice(0, 8)}`;
       }
       seen.add(id);
@@ -222,8 +224,12 @@ function buildDays(
         location: stop.location,
         kind: stop.kind ?? "sight",
         stayMinutes: stop.stayMinutes,
+        locked: stop.locked ?? (locked.has(id) || undefined),
         note: stop.note,
       };
     }),
   }));
+  assertDayTimes(result);
+  assertLockedStops(result, existing);
+  return result;
 }
