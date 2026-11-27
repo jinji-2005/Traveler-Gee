@@ -334,6 +334,25 @@ export class AmapClient {
     return this.withRetry(() => this.schedule(() => this.requestBinary("/v3/staticmap", params)));
   }
 
+  /**
+   * 只取底图（不带标注与路径），供上层自绘路线使用。
+   * zoom 采用高德静态地图的级别定义，输出图片为 size * 2。
+   */
+  async staticMapBase(options: {
+    center: LngLat;
+    zoom: number;
+    width: number;
+    height: number;
+  }): Promise<Buffer> {
+    const params: AmapQuery = {
+      location: formatLngLat(options.center),
+      zoom: clamp(Math.round(options.zoom), 3, 18),
+      size: `${clamp(Math.round(options.width), 64, 1024)}*${clamp(Math.round(options.height), 64, 1024)}`,
+      scale: 2,
+    };
+    return this.withRetry(() => this.schedule(() => this.requestBinary("/v3/staticmap", params)));
+  }
+
   private async requestBinary(path: string, params: AmapQuery): Promise<Buffer> {
     const url = this.buildUrl(path, params);
     const response = await this.fetchImpl(url, { signal: AbortSignal.timeout(this.timeoutMs) });
@@ -356,5 +375,8 @@ export class AmapClient {
 function formatMarker(marker: StaticMapMarker, index: number): string {
   const color = (marker.color ?? "FF3B30").replace(/^0x/i, "");
   const label = marker.label ?? String(index + 1);
-  return `${index + 1},0x${color},${label}:${formatLngLat(marker.location)}`;
+  // 第一个字段是高德要求的尺寸关键字（small/mid/large），不是序号；
+  // 写成数字会触发 infocode 20003。
+  const size = marker.size ?? "mid";
+  return `${size},0x${color},${label}:${formatLngLat(marker.location)}`;
 }

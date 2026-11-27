@@ -1,0 +1,70 @@
+import type { LngLat } from "../amap/types.js";
+
+/** 停留点类型，前端据此选择图标与颜色 */
+export type TripStopKind = "start" | "sight" | "food" | "hotel" | "transport" | "other";
+
+/** 行程中的一个停留点 */
+export interface TripStop {
+  /** 存储层生成的稳定 id，形如 planId:d0:s1，用于前端勾选与地图联动 */
+  id: string;
+  /** 建议到达时间，HH:mm */
+  time: string;
+  name: string;
+  location: LngLat;
+  kind: TripStopKind;
+  /** 建议停留时长（分钟） */
+  stayMinutes?: number;
+  note?: string;
+}
+
+/** 一天的行程 */
+export interface TripDay {
+  /** 展示用标签，如「第一天」「周六」 */
+  label: string;
+  /** 可选日期，YYYY-MM-DD */
+  date?: string;
+  stops: TripStop[];
+}
+
+/** 一份完整的行程方案 */
+export interface TripPlan {
+  id: string;
+  title: string;
+  summary?: string;
+  /** 总预算（元），用户可在网页上直接修改 */
+  budgetYuan?: number;
+  days: TripDay[];
+  /** 每次写入递增，用于判断网页上的修改是否已同步给 Agent */
+  revision: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** 模型通过 trip_save_plan 提交的草稿；坐标已由工具层归一化 */
+export interface TripPlanDraft {
+  title: string;
+  summary?: string;
+  budgetYuan?: number;
+  days: Array<{
+    label: string;
+    date?: string;
+    stops: Array<{
+      /** 编辑已有行程时带上，用于保持前端勾选状态 */
+      id?: string;
+      time: string;
+      name: string;
+      location: LngLat;
+      kind?: TripStopKind;
+      stayMinutes?: number;
+      note?: string;
+    }>;
+  }>;
+}
+
+/** 网页编辑时提交的部分更新；缺省字段保持不变，null 表示清空 */
+export interface TripPlanPatch {
+  title?: string;
+  summary?: string | null;
+  budgetYuan?: number | null;
+  days?: TripPlanDraft["days"];
+}

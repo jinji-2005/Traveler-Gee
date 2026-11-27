@@ -4,15 +4,19 @@ import { createGeocodeTool } from "./geocode.js";
 import { createPlanRouteTool } from "./plan-route.js";
 import { createPoiDetailTool } from "./poi-detail.js";
 import { createRegeocodeTool } from "./regeocode.js";
+import { createRouteMapTool } from "./route-map.js";
 import { createSearchNearbyTool } from "./search-nearby.js";
 import { createSearchPoiTool } from "./search-poi.js";
 import { createStaticMapTool } from "./static-map.js";
+import { createTripPlanTool } from "./trip-plan.js";
 import { createWeatherTool } from "./weather.js";
+import type { TripPlanStore } from "../trip/store.js";
 
 export interface AmapToolDeps {
   amap: AmapClient;
   dataDir: string;
   projectRoot: string;
+  tripStore: TripPlanStore;
 }
 
 /**
@@ -28,5 +32,7 @@ export function createAmapTools(deps: AmapToolDeps): ToolDefinition[] {
     createPlanRouteTool(deps.amap),
     createWeatherTool(deps.amap),
     createStaticMapTool(deps),
+    createTripPlanTool(deps.tripStore),
+    createRouteMapTool(deps),
   ];
 }

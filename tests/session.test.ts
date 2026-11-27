@@ -15,6 +15,8 @@ const EXPECTED_TOOLS = [
   "amap_search_poi",
   "amap_static_map",
   "amap_weather",
+  "trip_render_map",
+  "trip_save_plan",
 ];
 
 test("会话装配出完整的工具集", async () => {
@@ -31,6 +33,7 @@ test("会话装配出完整的工具集", async () => {
       contextWindow: 8_192,
       maxTokens: 1_024,
     },
+    web: { host: "127.0.0.1", port: 3000 },
   };
 
   const travel = await createTravelSession({ config });

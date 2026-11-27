@@ -28,6 +28,15 @@ export interface LlmConfig {
   maxTokens: number;
 }
 
+export interface WebConfig {
+  host: string;
+  port: number;
+  /** 高德「Web端(JS API)」Key，仅用于浏览器地图；缺省时前端降级为坐标示意图 */
+  amapJsKey?: string;
+  /** 与 JS API Key 配套的安全密钥 */
+  amapJsSecurityCode?: string;
+}
+
 export interface AppConfig {
   projectRoot: string;
   /** 静态地图等运行期产物的目录（绝对路径） */
@@ -35,6 +44,7 @@ export interface AppConfig {
   amap: AmapConfig;
   /** 为空时沿用 Pi 已登录的模型 */
   llm: LlmConfig | null;
+  web: WebConfig;
 }
 
 function readTrimmed(env: NodeJS.ProcessEnv, name: string): string | undefined {
@@ -99,5 +109,11 @@ export function loadAppConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       timeoutMs: readPositiveInt(env, "AMAP_TIMEOUT_MS", 15_000),
     },
     llm,
+    web: {
+      host: readTrimmed(env, "WEB_HOST") ?? "127.0.0.1",
+      port: readPositiveInt(env, "WEB_PORT", 3000),
+      amapJsKey: readTrimmed(env, "AMAP_JS_KEY"),
+      amapJsSecurityCode: readTrimmed(env, "AMAP_JS_SECURITY_CODE"),
+    },
   };
 }

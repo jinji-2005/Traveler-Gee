@@ -15,6 +15,8 @@
 | `amap_plan_route` | 路径规划 | `origin`, `destination`, `mode`, `city?`, `cityd?` | 算距离、耗时、换乘 |
 | `amap_weather` | 天气预报 | `city` | 排行程前看天气 |
 | `amap_static_map` | 生成地图 PNG | `center?`, `markers?`, `path?`, `zoom?`, `width?`, `height?` | 给方案配一张行程图 |
+| `trip_save_plan` | 保存结构化行程（本地工具，非高德接口） | `planId?`, `title`, `summary?`, `days[]` | 方案定稿后写入网页，用于时间轴、地图与方案对比 |
+| `trip_render_map` | 渲染一天的完整路线图（本地工具，底层调用高德） | `planId?`/`stops`, `day?`, `city?`, `mode?`, `width?` | 方案定稿后出一张主图，标注线路、站点与出入口 |
 
 `category` 取值：`any` `hotel` `restaurant` `attraction` `subway` `shopping`
 （映射到高德分类码，见 `src/tools/poi-categories.ts`）
@@ -173,6 +175,91 @@
 - 只支持一条 `paths`，第二条会被静默忽略。
 - 不给 `center` 时按标注点自动取景；给了 `center` 则严格按 `zoom` 渲染。
 - 底图左下角带高德水印，不要裁剪。
+
+### 3.9 `trip_save_plan`（本地工具，不调用高德）
+
+把模型定稿的行程写成结构化数据，存进当前会话的 `TripPlanStore`；网页据此渲染时间轴、地图和方案标签页。
+
+| 参数 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `planId` | string | 否 | 覆盖更新已有方案时必填；新建方案省略 |
+| `title` | string | 是 | 方案标题，≤ 60 字 |
+| `summary` | string | 否 | 一句话概括，≤ 240 字 |
+| `days` | array | 是 | 1–7 天，每天 `{ label, date?, stops[] }` |
+| `days[].stops` | array | 是 | 每天 1–15 个，`{ time, name, location, kind?, stayMinutes?, note? }` |
+
+`kind` 取值：`start` `sight` `food` `hotel` `transport` `other`（默认 `sight`）。
+
+返回：
+
+```json
+{
+  "planId": "0f2c…",
+  "title": "外滩豫园经典一日游",
+  "dayCount": 1,
+  "stopCount": 4,
+  "message": "行程已保存并同步到网页…"
+}
+```
+
+约定：
+
+- 同一方案修改必须带 `planId`，否则会新建一个重复标签页。
+- 多套备选方案分别调用一次，都不传 `planId`。
+- `time` 必须是 `HH:mm`；`location` 必须是 GCJ-02 的「经度,纬度」，取自前面的高德工具结果。
+- 只存行程骨架，交通耗时写进 `note`，不要在停留点里塞大段路线说明。
+
+### 3.10 `trip_render_map`（本地工具，底层调用高德）
+
+把一天的行程渲染成一张 PNG 路线图：编号站点、步行虚线、地铁实线，以及每段的线路名、上下车站和最近出入口。
+
+| 参数 | 类型 | 必填 | 默认 | 说明 |
+|---|---|---|---|---|
+| `planId` | string | 二选一 | — | 已保存方案的 id |
+| `stops` | array | 二选一 | — | `{ name, location, time? }[]`，2–12 个 |
+| `day` | string | 否 | 第一天 | 方案中的标签或从 1 开始的序号 |
+| `city` | string | 公交段必填 | — | citycode，如上海 `021` |
+| `mode` | string | 否 | `auto` | `auto` / `walking` / `transit` |
+| `title` | string | 否 | 方案标题 | 图上标题 |
+| `width` / `height` | int | 否 | 1200 / 900 | 输出像素，宽 600–2048 |
+| `showLegLabels` | boolean | 否 | true | 是否画路段标签 |
+
+行为：
+
+- `auto`：直线距离 ≤ 1.5 公里步行，超出走公共交通。
+- 公共交通段会先吸附两端最近的地铁站，规划站到站路线，再把接驳步行拼进来；所以图上呈现的是「步行 → 地铁 → 步行」的完整链路。
+- 出入口只在**地铁**段标注，取离起终点最近的编号口；公交段不标。
+- 一段有换乘时，线路名用 `→` 连接，例如「地铁8号线 → 地铁10号线」。
+
+返回示例：
+
+```json
+{
+  "filePath": "data/route-1795711572675.png",
+  "imageWidth": 1400,
+  "imageHeight": 1000,
+  "legs": [
+    {
+      "from": "人民广场",
+      "to": "豫园 · 城隍庙",
+      "mode": "transit",
+      "line": "地铁8号线 → 地铁10号线",
+      "board": { "station": "人民广场", "exit": "20号口" },
+      "alight": { "station": "豫园", "exit": "7号口" },
+      "distanceMeters": 2244,
+      "durationSeconds": 1819,
+      "fareYuan": 3
+    }
+  ],
+  "warnings": []
+}
+```
+
+约定：
+
+- 一张图只放一天；不要为每个停留点单独出图，细节由前端按需放大。
+- 编号、折线和文字由 `src/render/` 自绘，底图水印保留。
+- `warnings` 非空时要在回答里转述（常见：缺 citycode 导致降级为步行）。
 
 ## 4. 高德错误码与重试
 

@@ -1,0 +1,250 @@
+import express, { type Express, type NextFunction, type Request, type Response } from "express";
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import { loadAppConfig, type AppConfig } from "../config.js";
+import { BusyError, SessionManager } from "./session-manager.js";
+import { parsePlanPatch } from "./plan-patch.js";
+
+const MAX_MESSAGE_LENGTH = 4_000;
+
+/** Express 5 的路由参数在 strict 模式下是 string | string[] | undefined */
+function routeParam(req: Request, name: string): string | undefined {
+  const value = req.params[name];
+  return typeof value === "string" ? value : undefined;
+}
+
+export interface WebApp {
+  app: Express;
+  manager: SessionManager;
+}
+
+/**
+ * 组装 Web 服务：每个浏览器会话对应一个 Agent，事件通过 SSE 推送。
+ * 只监听本机，密钥不进日志，模型 Key 不下发到浏览器。
+ */
+export function createWebApp(options: { config: AppConfig }): WebApp {
+  const { config } = options;
+  const manager = new SessionManager(config);
+  const app = express();
+
+  app.disable("x-powered-by");
+  app.use(express.json({ limit: "256kb" }));
+
+  app.get("/api/health", (_req: Request, res: Response) => {
+    res.json({ ok: true, uptimeSeconds: Math.round(process.uptime()) });
+  });
+
+  // 浏览器地图所需的 JS API Key 必须下发（这是前端 SDK 的固有用法）；
+  // Web 服务 Key 与模型 Key 只留在服务端。
+  app.get("/api/config", (_req: Request, res: Response) => {
+    res.json({
+      hasMap: Boolean(config.web.amapJsKey),
+      amapJsKey: config.web.amapJsKey ?? null,
+      amapJsSecurityCode: config.web.amapJsSecurityCode ?? null,
+      model: config.llm?.model ?? "pi-default",
+      dataPrefix: "/data",
+    });
+  });
+
+  app.post("/api/sessions", async (_req: Request, res: Response, next: NextFunction) => {
+    try {
+      const session = await manager.create();
+      res.status(201).json({
+        sessionId: session.id,
+        plans: session.travel.tripStore.list(),
+        selectedPlanId: session.travel.tripStore.getSelectedId(),
+      });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  app.get("/api/sessions/:id", (req: Request, res: Response) => {
+    const sessionId = routeParam(req, "id");
+    const session = sessionId ? manager.get(sessionId) : undefined;
+    if (!session) {
+      res.status(404).json({ error: "会话不存在或已过期" });
+      return;
+    }
+    res.json({
+      sessionId: session.id,
+      busy: session.busy,
+      plans: session.travel.tripStore.list(),
+      selectedPlanId: session.travel.tripStore.getSelectedId(),
+      history: session.history(),
+    });
+  });
+
+  app.get("/api/sessions/:id/events", (req: Request, res: Response) => {
+    const sessionId = routeParam(req, "id");
+    const session = sessionId ? manager.get(sessionId) : undefined;
+    if (!session) {
+      res.status(404).json({ error: "会话不存在或已过期，请刷新页面" });
+      return;
+    }
+    res.setTimeout(0);
+    session.attach(res);
+  });
+
+  app.post("/api/sessions/:id/messages", (req: Request, res: Response) => {
+    const sessionId = routeParam(req, "id");
+    const session = sessionId ? manager.get(sessionId) : undefined;
+    if (!session) {
+      res.status(404).json({ error: "会话不存在或已过期，请刷新页面" });
+      return;
+    }
+    const text = typeof req.body?.text === "string" ? req.body.text.trim() : "";
+    if (!text) {
+      res.status(400).json({ error: "消息不能为空" });
+      return;
+    }
+    if (text.length > MAX_MESSAGE_LENGTH) {
+      res.status(400).json({ error: `消息最长 ${MAX_MESSAGE_LENGTH} 字` });
+      return;
+    }
+    if (session.busy) {
+      res.status(409).json({ error: "上一条消息还在处理中，请稍候" });
+      return;
+    }
+    res.status(202).json({ accepted: true });
+    void session.prompt(text);
+  });
+
+  app.patch("/api/sessions/:id/plans/:planId", (req: Request, res: Response) => {
+    const sessionId = routeParam(req, "id");
+    const planId = routeParam(req, "planId");
+    const session = sessionId ? manager.get(sessionId) : undefined;
+    if (!session) {
+      res.status(404).json({ error: "会话不存在或已过期，请刷新页面" });
+      return;
+    }
+    if (!planId) {
+      res.status(404).json({ error: "方案不存在" });
+      return;
+    }
+
+    let patch;
+    try {
+      patch = parsePlanPatch(req.body);
+    } catch (error) {
+      res.status(400).json({ error: error instanceof Error ? error.message : "参数不合法" });
+      return;
+    }
+
+    try {
+      const plan = session.updatePlan(planId, patch);
+      res.json({ ok: true, plan });
+    } catch (error) {
+      if (error instanceof BusyError) {
+        res.status(409).json({ error: error.message });
+        return;
+      }
+      const message = error instanceof Error ? error.message : "保存失败";
+      res.status(message.includes("不存在") ? 404 : 400).json({ error: message });
+    }
+  });
+
+  app.get("/api/sessions/:id/places", async (req: Request, res: Response, next: NextFunction) => {
+    const sessionId = routeParam(req, "id");
+    const session = sessionId ? manager.get(sessionId) : undefined;
+    if (!session) {
+      res.status(404).json({ error: "会话不存在或已过期，请刷新页面" });
+      return;
+    }
+    const query = typeof req.query.q === "string" ? req.query.q.trim() : "";
+    const city = typeof req.query.city === "string" ? req.query.city.trim() : undefined;
+    if (!query) {
+      res.status(400).json({ error: "缺少搜索关键词 q" });
+      return;
+    }
+    if (query.length > 50) {
+      res.status(400).json({ error: "关键词最长 50 字" });
+      return;
+    }
+
+    try {
+      const items = await session.searchPlaces(query, city || undefined);
+      res.json({ items });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  app.post("/api/sessions/:id/plans/:planId/select", (req: Request, res: Response) => {
+    const sessionId = routeParam(req, "id");
+    const planId = routeParam(req, "planId");
+    const session = sessionId ? manager.get(sessionId) : undefined;
+    if (!session) {
+      res.status(404).json({ error: "会话不存在或已过期，请刷新页面" });
+      return;
+    }
+    if (!planId || !session.selectPlan(planId)) {
+      res.status(404).json({ error: "方案不存在" });
+      return;
+    }
+    res.json({ ok: true });
+  });
+
+  app.delete("/api/sessions/:id", (req: Request, res: Response) => {
+    const sessionId = routeParam(req, "id");
+    if (sessionId) manager.remove(sessionId);
+    res.json({ ok: true });
+  });
+
+  app.use("/api", (_req: Request, res: Response) => {
+    res.status(404).json({ error: "接口不存在" });
+  });
+
+  app.use("/data", express.static(config.dataDir, { maxAge: "1h" }));
+  const publicDir = resolve(config.projectRoot, "public");
+  app.use(express.static(publicDir));
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    if (req.method === "GET" && req.accepts("html")) {
+      res.sendFile(resolve(publicDir, "index.html"));
+      return;
+    }
+    next();
+  });
+
+  app.use((error: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    if (error instanceof BusyError) {
+      res.status(429).json({ error: error.message });
+      return;
+    }
+    console.error("[web] 请求处理失败：", error);
+    res.status(500).json({ error: "服务端处理失败，请查看终端日志" });
+  });
+
+  return { app, manager };
+}
+
+async function main(): Promise<void> {
+  const config = loadAppConfig();
+  const port = config.web.port;
+  if (!Number.isInteger(port) || port < 1 || port > 65_535) {
+    throw new Error(`WEB_PORT 非法：${port}`);
+  }
+
+  const { app, manager } = createWebApp({ config });
+  const server = app.listen(port, config.web.host, () => {
+    console.log(`行迹 Web 版已启动：http://${config.web.host}:${port}`);
+    console.log(`模型：${config.llm?.model ?? "Pi 已登录模型"}｜浏览器地图：${config.web.amapJsKey ? "高德 JS API" : "SVG 示意（未配置 AMAP_JS_KEY）"}`);
+  });
+
+  const shutdown = (signal: string) => {
+    console.log(`\n收到 ${signal}，正在关闭…`);
+    manager.disposeAll();
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(1), 3_000).unref();
+  };
+  process.on("SIGINT", () => shutdown("SIGINT"));
+  process.on("SIGTERM", () => shutdown("SIGTERM"));
+}
+
+const entry = process.argv[1];
+if (entry && import.meta.url === pathToFileURL(entry).href) {
+  main().catch((error: unknown) => {
+    console.error(error instanceof Error ? error.message : error);
+    process.exit(1);
+  });
+}

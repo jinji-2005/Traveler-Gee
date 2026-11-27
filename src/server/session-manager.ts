@@ -1,0 +1,381 @@
+import { randomUUID } from "node:crypto";
+import type { Response } from "express";
+import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent";
+import { createTravelSession, type TravelSession } from "../agent/session.js";
+import type { AppConfig } from "../config.js";
+import type { TripStoreEvent } from "../trip/store.js";
+import type { TripPlan, TripPlanPatch } from "../trip/types.js";
+
+/** 单个会话最多同时保留的方案数与闲置回收时间 */
+const MAX_SESSIONS = 8;
+const IDLE_TIMEOUT_MS = 30 * 60_000;
+const REPLAY_LIMIT = 400;
+const SWEEP_INTERVAL_MS = 5 * 60_000;
+
+const TOOL_LABELS: Record<string, string> = {
+  amap_geocode: "解析地点",
+  amap_regeocode: "反查地址",
+  amap_search_poi: "搜索地点",
+  amap_search_nearby: "搜索周边",
+  amap_poi_detail: "地点详情",
+  amap_plan_route: "规划路线",
+  amap_weather: "查询天气",
+  amap_static_map: "生成地图",
+  trip_save_plan: "保存行程",
+  trip_render_map: "生成路线图",
+};
+
+/** 推给浏览器的 SSE 事件 */
+export type ServerEvent =
+  | {
+      type: "ready";
+      sessionId: string;
+      busy: boolean;
+      plans: TripPlan[];
+      selectedPlanId: string | null;
+    }
+  | { type: "status"; busy: boolean; note?: string }
+  | { type: "assistant_start" }
+  | { type: "delta"; text: string }
+  | { type: "thinking"; text: string }
+  | { type: "tool_start"; toolCallId: string; toolName: string; label: string; detail: string }
+  | { type: "tool_end"; toolCallId: string; toolName: string; ok: boolean; durationMs: number }
+  | { type: "plan_saved"; plan: TripPlan }
+  | { type: "plan_selected"; planId: string }
+  | { type: "done" }
+  | { type: "error"; message: string };
+
+export class BusyError extends Error {
+  constructor() {
+    super("上一条消息还在处理中，请稍候");
+    this.name = "BusyError";
+  }
+}
+
+/** 刷新页面后用来恢复对话的纯文本历史 */
+export interface ChatHistoryItem {
+  role: "user" | "assistant";
+  text: string;
+}
+
+/**
+ * 一个浏览器会话 = 一个 Pi Agent + 一个行程存储 + 若干条 SSE 连接。
+ * 刷新页面会重新连接 SSE，但不新建会话，对话上下文保留。
+ */
+export class WebSession {
+  readonly id = randomUUID();
+  readonly travel: TravelSession;
+  busy = false;
+  lastActive = Date.now();
+
+  private readonly clients = new Set<Response>();
+  /** 当前这一轮的事件缓存，供中途刷新页面时补发 */
+  private replay: ServerEvent[] = [];
+  /** 已同步给 Agent 的方案版本，避免重复注入 */
+  private readonly lastSyncedRevision = new Map<string, number>();
+  private readonly unsubscribeAgent: () => void;
+  private readonly unsubscribeStore: () => void;
+
+  private constructor(travel: TravelSession) {
+    this.travel = travel;
+    this.unsubscribeAgent = travel.session.subscribe(this.handleAgentEvent);
+    this.unsubscribeStore = travel.tripStore.subscribe(this.handleStoreEvent);
+  }
+
+  static async create(config: AppConfig): Promise<WebSession> {
+    const travel = await createTravelSession({ config });
+    return new WebSession(travel);
+  }
+
+  /** 建立 SSE 连接，先补发当前状态，必要时续传正在进行的一轮 */
+  attach(res: Response): void {
+    res.writeHead(200, {
+      "Content-Type": "text/event-stream; charset=utf-8",
+      "Cache-Control": "no-cache, no-transform",
+      Connection: "keep-alive",
+      "X-Accel-Buffering": "no",
+    });
+    res.write(": connected\n\n");
+
+    this.sendTo(res, {
+      type: "ready",
+      sessionId: this.id,
+      busy: this.busy,
+      plans: this.travel.tripStore.list(),
+      selectedPlanId: this.travel.tripStore.getSelectedId(),
+    });
+    if (this.busy) {
+      for (const event of this.replay) this.sendTo(res, event);
+    }
+
+    this.clients.add(res);
+    const heartbeat = setInterval(() => res.write(": ping\n\n"), 25_000);
+    res.on("close", () => {
+      clearInterval(heartbeat);
+      this.clients.delete(res);
+    });
+  }
+
+  hasClients(): boolean {
+    return this.clients.size > 0;
+  }
+
+  async prompt(text: string): Promise<void> {
+    if (this.busy) throw new BusyError();
+    this.busy = true;
+    this.lastActive = Date.now();
+    this.replay = [];
+    this.broadcast({ type: "status", busy: true });
+    try {
+      await this.travel.session.prompt(text);
+      this.broadcast({ type: "done" });
+    } catch (error) {
+      this.broadcast({ type: "error", message: error instanceof Error ? error.message : String(error) });
+    } finally {
+      this.busy = false;
+      this.lastActive = Date.now();
+      this.broadcast({ type: "status", busy: false });
+    }
+  }
+
+  selectPlan(planId: string): boolean {
+    return this.travel.tripStore.select(planId);
+  }
+
+  /** 用户在网页上编辑方案；运行中拒绝，避免和 Agent 的写入互相覆盖 */
+  updatePlan(planId: string, patch: TripPlanPatch): TripPlan {
+    if (this.busy) throw new BusyError();
+    return this.travel.tripStore.update(planId, patch, "user");
+  }
+
+  /** 给「添加地点」用的轻量搜索，只返回少量字段 */
+  async searchPlaces(
+    query: string,
+    city?: string,
+  ): Promise<Array<{ name: string; address: string; location: { lng: number; lat: number } }>> {
+    const pois = await this.travel.amap.searchText({ keywords: query, city, limit: 6 });
+    return pois.map((poi) => ({
+      name: poi.name,
+      address: poi.address ?? "",
+      location: poi.location,
+    }));
+  }
+
+  /** 从 Pi 会话里抽取纯文本对话，供页面刷新后恢复上下文 */
+  history(): ChatHistoryItem[] {
+    const items: ChatHistoryItem[] = [];
+    for (const message of this.travel.session.messages) {
+      if (message.role === "user") {
+        const text =
+          typeof message.content === "string"
+            ? message.content
+            : message.content.map((block) => (block.type === "text" ? block.text : "")).join("");
+        if (text.trim()) items.push({ role: "user", text });
+      } else if (message.role === "assistant") {
+        const text = message.content
+          .map((block) => (block.type === "text" ? block.text : ""))
+          .join("");
+        if (text.trim()) items.push({ role: "assistant", text });
+      }
+    }
+    return items;
+  }
+
+  dispose(): void {
+    this.unsubscribeAgent();
+    this.unsubscribeStore();
+    for (const client of this.clients) client.end();
+    this.clients.clear();
+    this.travel.dispose();
+  }
+
+  private readonly handleAgentEvent = (event: AgentSessionEvent): void => {
+    this.lastActive = Date.now();
+    switch (event.type) {
+      case "message_start":
+        if (event.message.role === "assistant") {
+          this.broadcast({ type: "assistant_start" });
+        }
+        break;
+      case "message_update": {
+        const inner = event.assistantMessageEvent;
+        if (inner.type === "text_delta") {
+          this.broadcast({ type: "delta", text: inner.delta });
+        } else if (inner.type === "thinking_delta") {
+          this.broadcast({ type: "thinking", text: inner.delta });
+        }
+        break;
+      }
+      case "tool_execution_start":
+        this.broadcast({
+          type: "tool_start",
+          toolCallId: event.toolCallId,
+          toolName: event.toolName,
+          label: TOOL_LABELS[event.toolName] ?? event.toolName,
+          detail: summarizeToolArgs(event.args),
+        });
+        break;
+      case "tool_execution_end":
+        this.broadcast({
+          type: "tool_end",
+          toolCallId: event.toolCallId,
+          toolName: event.toolName,
+          ok: !event.isError,
+          durationMs: event.durationMs ?? 0,
+        });
+        break;
+      case "auto_retry_start":
+        this.broadcast({
+          type: "status",
+          busy: true,
+          note: `模型返回异常，${Math.round(event.delayMs / 1000)} 秒后重试（${event.attempt}/${event.maxAttempts}）`,
+        });
+        break;
+      default:
+        break;
+    }
+  };
+
+  private readonly handleStoreEvent = (event: TripStoreEvent): void => {
+    if (event.type === "plan_selected") {
+      this.broadcast({ type: "plan_selected", planId: event.planId });
+      return;
+    }
+    this.broadcast({ type: "plan_saved", plan: event.plan });
+    if (event.source === "user") this.syncPlanToAgent(event.plan);
+  };
+
+  /**
+   * 把用户的手动修改作为一条不显示的 custom message 挂进会话，
+   * 下一轮对话时模型就能看到最新版本；不会触发新的一轮推理。
+   */
+  private syncPlanToAgent(plan: TripPlan): void {
+    if (plan.revision <= (this.lastSyncedRevision.get(plan.id) ?? 0)) return;
+    this.lastSyncedRevision.set(plan.id, plan.revision);
+    void this.travel.session
+      .sendCustomMessage(
+        {
+          customType: "trip_plan_updated",
+          content: planSnapshot(plan),
+          display: false,
+          details: { planId: plan.id, revision: plan.revision },
+        },
+        { deliverAs: "nextTurn" },
+      )
+      .catch((error: unknown) => {
+        console.error("[web] 同步方案到 Agent 失败：", error);
+      });
+  }
+
+  private broadcast(event: ServerEvent): void {
+    if (this.busy) {
+      this.replay.push(event);
+      if (this.replay.length > REPLAY_LIMIT) this.replay.shift();
+    }
+    for (const client of this.clients) this.sendTo(client, event);
+  }
+
+  private sendTo(res: Response, event: ServerEvent): void {
+    res.write(`data: ${JSON.stringify(event)}\n\n`);
+  }
+}
+
+/** 按会话 id 管理 WebSession，并回收闲置会话 */
+export class SessionManager {
+  private readonly sessions = new Map<string, WebSession>();
+  private readonly sweeper: NodeJS.Timeout;
+
+  constructor(private readonly config: AppConfig) {
+    this.sweeper = setInterval(() => this.sweepIdle(), SWEEP_INTERVAL_MS);
+    this.sweeper.unref();
+  }
+
+  async create(): Promise<WebSession> {
+    if (this.sessions.size >= MAX_SESSIONS) {
+      const oldest = [...this.sessions.values()]
+        .filter((item) => !item.busy)
+        .sort((a, b) => a.lastActive - b.lastActive)[0];
+      if (!oldest) throw new BusyError();
+      this.remove(oldest.id);
+    }
+    const session = await WebSession.create(this.config);
+    this.sessions.set(session.id, session);
+    return session;
+  }
+
+  get(sessionId: string): WebSession | undefined {
+    return this.sessions.get(sessionId);
+  }
+
+  remove(sessionId: string): void {
+    const session = this.sessions.get(sessionId);
+    if (!session) return;
+    this.sessions.delete(sessionId);
+    session.dispose();
+  }
+
+  disposeAll(): void {
+    clearInterval(this.sweeper);
+    for (const session of this.sessions.values()) session.dispose();
+    this.sessions.clear();
+  }
+
+  private sweepIdle(): void {
+    const now = Date.now();
+    for (const session of [...this.sessions.values()]) {
+      if (session.busy || session.hasClients()) continue;
+      if (now - session.lastActive > IDLE_TIMEOUT_MS) this.remove(session.id);
+    }
+  }
+}
+
+/** 把方案压成一段紧凑文本，作为 custom message 注入 Agent 上下文 */
+function planSnapshot(plan: TripPlan): string {
+  const lines = [
+    `用户刚刚在网页上手动修改了方案《${plan.title}》（planId=${plan.id}），这是最新版本。`,
+  ];
+  if (plan.summary) lines.push(`摘要：${plan.summary}`);
+  if (plan.budgetYuan !== undefined) lines.push(`总预算：${plan.budgetYuan} 元`);
+
+  for (const day of plan.days) {
+    lines.push(`${day.label}${day.date ? `（${day.date}）` : ""}：`);
+    day.stops.forEach((stop, index) => {
+      const bits = [
+        `${index + 1}. ${stop.time} ${stop.name}`,
+        `@${stop.location.lng.toFixed(4)},${stop.location.lat.toFixed(4)}`,
+      ];
+      if (stop.stayMinutes) bits.push(`停留 ${stop.stayMinutes} 分钟`);
+      if (stop.note) bits.push(stop.note);
+      lines.push(bits.join(" · "));
+    });
+  }
+
+  lines.push("请以这份最新版为准，不要沿用旧版本；需要调整时用 trip_save_plan 覆盖同一个 planId。");
+  return lines.join("\n");
+}
+
+/** 从工具参数里挑几个可读字段，避免把整条 polyline 推到前端 */
+function summarizeToolArgs(args: unknown): string {
+  if (!args || typeof args !== "object") return "";
+  const record = args as Record<string, unknown>;
+  const keys = [
+    "address",
+    "city",
+    "keywords",
+    "category",
+    "location",
+    "origin",
+    "destination",
+    "mode",
+    "title",
+    "radiusMeters",
+  ];
+  const parts: string[] = [];
+  for (const key of keys) {
+    const value = record[key];
+    if (typeof value === "string" || typeof value === "number") {
+      parts.push(`${key}=${value}`);
+    }
+  }
+  return parts.join(" · ").slice(0, 160);
+}

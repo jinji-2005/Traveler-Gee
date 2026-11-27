@@ -133,4 +133,6 @@ export interface StaticMapMarker {
   label?: string;
   /** 形如 "0xFF0000" 或 "FF0000" */
   color?: string;
+  /** 高德标注尺寸关键字，默认 mid */
+  size?: "small" | "mid" | "large";
 }

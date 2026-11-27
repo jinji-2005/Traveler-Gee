@@ -9,6 +9,7 @@ import {
 import { AmapClient } from "../amap/client.js";
 import { loadAppConfig, type AppConfig } from "../config.js";
 import { createAmapTools } from "../tools/index.js";
+import { TripPlanStore } from "../trip/store.js";
 import { createModelRuntime, resolveModel } from "./model.js";
 import { TRAVEL_AGENT_SYSTEM_PROMPT } from "./system-prompt.js";
 
@@ -18,6 +19,8 @@ export interface CreateTravelSessionOptions {
   persistSession?: boolean;
   /** 覆盖系统提示词，仅供实验对比使用 */
   systemPrompt?: string;
+  /** 复用外部行程存储（Web 服务层需要订阅变更），默认内部新建 */
+  tripStore?: TripPlanStore;
 }
 
 export interface TravelSession {
@@ -25,6 +28,7 @@ export interface TravelSession {
   config: AppConfig;
   amap: AmapClient;
   tools: ToolDefinition[];
+  tripStore: TripPlanStore;
   dispose(): void;
 }
 
@@ -38,6 +42,7 @@ export async function createTravelSession(
   options: CreateTravelSessionOptions = {},
 ): Promise<TravelSession> {
   const config = options.config ?? loadAppConfig();
+  const tripStore = options.tripStore ?? new TripPlanStore();
 
   const amap = new AmapClient({
     key: config.amap.key,
@@ -50,6 +55,7 @@ export async function createTravelSession(
     amap,
     dataDir: config.dataDir,
     projectRoot: config.projectRoot,
+    tripStore,
   });
 
   const modelRuntime = await createModelRuntime(config);
@@ -90,6 +96,7 @@ export async function createTravelSession(
     config,
     amap,
     tools,
+    tripStore,
     dispose: () => session.dispose(),
   };
 }

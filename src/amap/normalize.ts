@@ -187,9 +187,37 @@ function toLegMode(lineName: string): TransitLegMode {
   return "bus";
 }
 
+/**
+ * 从多个公交方案中挑最优：
+ * 1) 地铁段数量多者优先；2) 同等条件下耗时短者优先。
+ * 高德默认把最短步行/最少换乘等不同策略混在列表里，transits[0] 经常是公交而非地铁。
+ */
+export function pickBestTransit(transitsValue: unknown): unknown {
+  const transits = asArray(transitsValue);
+  let best: unknown = transits[0];
+  let bestScore = Number.NEGATIVE_INFINITY;
+  for (const item of transits) {
+    const transit = asObject(item);
+    const duration = asNumber(transit["duration"]) ?? Number.MAX_SAFE_INTEGER;
+    let metroLegs = 0;
+    for (const segment of asArray(transit["segments"])) {
+      for (const line of asArray(asObject(asObject(segment)["bus"])["buslines"])) {
+        const name = asText(asObject(line)["name"]) ?? "";
+        if (name.includes("地铁")) metroLegs += 1;
+      }
+    }
+    const score = metroLegs * 1_000_000 - duration;
+    if (score > bestScore) {
+      bestScore = score;
+      best = item;
+    }
+  }
+  return best;
+}
+
 export function normalizeTransit(raw: unknown): RoutePlan | undefined {
   const route = asObject(asObject(raw)["route"]);
-  const transit = asObject(asArray(route["transits"])[0]);
+  const transit = asObject(pickBestTransit(route["transits"]));
   const durationSeconds = asNumber(transit["duration"]);
   if (durationSeconds === undefined) return undefined;
 
