@@ -1018,3 +1018,10 @@ CLI 只能看文本，答辩演示需要地图、时间轴和多方案对比。�
 - 提示词：`WEB_SURFACE_PROMPT` 增加「关键信息缺失时先 ask_user，不要文字连问」。
 - 验证：打桩 SSE 推送三题，点选 2 题 + 自定义输入 1 题后提交，POST 消息内容正确、卡片进入已提交态；
   `npm run typecheck` 通过，`npm test` 47/47。
+
+## 2026-11-28 更换网站图标与品牌标识
+
+- 背景：网页图标原来是一段内嵌 SVG，只有单一形态，标签页、收藏夹和 iOS 主屏拿不到合适尺寸的图；设计侧已出整套品牌图标。
+- 变更：新增 `public/brand/`（`icon.svg`、`icon-small.svg`、`icon-32/192/512.png`、`apple-touch-icon.png`）与 `public/favicon.ico`；`public/index.html` 改为引用这些文件并补 `theme-color`，顶部品牌标识改用图片；`public/style.css` 的 `.brand-mark` 选择器从 `svg` 改为 `img`。
+- 验证：`npm run typecheck` 通过，`npm test` 73/73；`index.html` 的引用与文件一一对应，与最新 main 模拟合并无冲突。未做浏览器截图。
+- 待办：`icon-32.png`、`icon-192.png`、`icon-512.png` 目前未被引用，做 web manifest 时再接。
