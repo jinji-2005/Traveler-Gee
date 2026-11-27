@@ -1,3 +1,4 @@
+import { withAmapTurnBudget } from "../src/amap/request-budget.js";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { AmapClient, AmapError } from "../src/amap/client.js";
@@ -101,4 +102,15 @@ test("status=0 时抛出带 infocode 的 AmapError", async () => {
       return true;
     },
   );
+});
+test("共享高德客户端为每轮单独扣减请求预算", async () => {
+  const client = new AmapClient({
+    key: "test", qps: 1000,
+    fetchImpl: async () => Response.json({ status: "1", geocodes: [] }),
+  });
+  await Promise.all(["甲", "乙"].map((name) => withAmapTurnBudget(1, async () => {
+    await client.geocode(name);
+    await assert.rejects(client.geocode(name), { infocode: "LOCAL_TURN_LIMIT" });
+  })));
+  assert.equal(client.getRequestCount(), 2);
 });

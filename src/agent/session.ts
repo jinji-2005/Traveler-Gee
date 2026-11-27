@@ -1,3 +1,4 @@
+import { withAmapTurnBudget } from "../amap/request-budget.js";
 import { PlanningRoutes } from "../planning/route.js";
 import { buildTravelContext } from "./context.js";
 import {
@@ -109,7 +110,7 @@ export async function createTravelSession(
         display: false,
         content: buildTravelContext(tripStore.snapshot()),
       }, { deliverAs: "nextTurn" });
-      await session.prompt(text);
+      await withAmapTurnBudget(config.amap.turnRequestLimit ?? 48, () => session.prompt(text));
     },
     dispose: () => session.dispose(),
   };
