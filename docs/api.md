@@ -6,3 +6,7 @@
 - `PATCH /api/sessions/:id/workspace` 接收 `{revision, requirements?, savedPlaces?}`，返回更新后快照。需求按字段覆盖，收藏数组整体替换。可写需求字段见 `TripRequirements`，日期形如 `YYYY-MM-DD`。收藏项为 `{id,name,location:{lng,lat}}`，最多 30 条，坐标为 GCJ-02。
 - 参数错误返回 400，会话不存在返回 404，当前轮忙或快照版本过期返回 409。错误体统一为 `{error: string}`。
 - 现有 SSE 增加 `{type:"workspace_updated", revision, changed}`，收到后可重新读取快照。方案保存与选中事件仍保留。
+
+## 相邻路线
+
+`GET /api/sessions/:id/plans/:planId/legs` 返回 `{planId,revision,days:[{label,date?,legs}],truncated}`。计算结果存入该方案的 `routes`，适用于同一方案版本。每段有停留点 ID、方式、距离（米）、耗时（秒）、GCJ-02 折线、状态及可用的费用（元）。`unknown`、空折线和 `error` 表示无可用结果，零耗时是旧接口兼容值。最多计算 24 段，超出时 `truncated=true`。

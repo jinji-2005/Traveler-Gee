@@ -1,3 +1,4 @@
+import type { PlanLegsResponse } from "./routes.js";
 import { assertDayTimes, assertLockedStops } from "../planning/validate.js";
 import { randomUUID } from "node:crypto";
 import type { TripDay, TripPlan, TripPlanDraft, TripPlanPatch, TravelWorkspace, TripRequirements, SavedPlace } from "./types.js";
@@ -109,6 +110,8 @@ export class TripPlanStore {
     const id = existing?.id ?? randomUUID();
     const plan: TripPlan = {
       id,
+      citycode: draft.citycode ?? existing?.citycode,
+      transportMode: draft.transportMode ?? existing?.transportMode,
       title: draft.title,
       summary: draft.summary,
       budgetYuan: draft.budgetYuan,
@@ -144,6 +147,7 @@ export class TripPlanStore {
       budgetYuan:
         patch.budgetYuan === null ? undefined : (patch.budgetYuan ?? existing.budgetYuan),
       days: patch.days ? buildDays(planId, patch.days, existing) : existing.days,
+      routes: undefined,
       revision: existing.revision + 1,
       updatedAt: now,
     };
@@ -152,6 +156,14 @@ export class TripPlanStore {
     this.revision += 1;
     this.emit({ type: "plan_saved", plan, source });
     return plan;
+  }
+
+  /** 写入派生路线。较早版本的异步结果不能覆盖新编辑。 */
+  setRoutes(routes: PlanLegsResponse): void {
+    const plan = this.plans.get(routes.planId);
+    if (!plan || plan.revision !== routes.revision) return;
+    this.plans.set(plan.id, { ...plan, routes });
+    this.touch(["plans"]);
   }
 
   /** 选中方案；方案不存在时返回 false */

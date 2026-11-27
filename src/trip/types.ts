@@ -1,4 +1,5 @@
-import type { LngLat } from "../amap/types.js";
+import type { PlanLegsResponse } from "./routes.js";
+import type { LngLat, RouteMode } from "../amap/types.js";
 
 /** 停留点类型，前端据此选择图标与颜色 */
 export type TripStopKind = "start" | "sight" | "food" | "hotel" | "transport" | "other";
@@ -35,6 +36,9 @@ export interface TripPlan {
   /** 总预算（元），用户可在网页上直接修改 */
   budgetYuan?: number;
   days: TripDay[];
+  routes?: PlanLegsResponse;
+  citycode?: string;
+  transportMode?: RouteMode;
   /** 每次写入递增，用于判断网页上的修改是否已同步给 Agent */
   revision: number;
   createdAt: string;
@@ -43,6 +47,8 @@ export interface TripPlan {
 
 /** 模型通过 trip_save_plan 提交的草稿；坐标已由工具层归一化 */
 export interface TripPlanDraft {
+  citycode?: string;
+  transportMode?: RouteMode;
   title: string;
   summary?: string;
   budgetYuan?: number;

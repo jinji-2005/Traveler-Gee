@@ -8,6 +8,10 @@ export function buildTravelContext(workspace: TravelWorkspace): string {
     JSON.stringify({
       revision, requirements, savedPlaces, activePlanId,
       plans: plans.map(({ id, title, revision }) => ({ id, title, revision })),
-      activePlan: selected && { ...selected, days: selected.days.map(({ label, date, stops }) => ({ label, date, stops })) },
+      activePlan: selected && {
+        id: selected.id, title: selected.title, summary: selected.summary, budgetYuan: selected.budgetYuan,
+        revision: selected.revision, citycode: selected.citycode, transportMode: selected.transportMode,
+        days: selected.days,
+      },
     });
 }
