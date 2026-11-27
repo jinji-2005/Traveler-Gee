@@ -6,7 +6,8 @@ import {
   type AgentSession,
   type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
-import { AmapClient } from "../amap/client.js";
+import { createTravelProviders } from "../providers/index.js";
+import type { TravelProviders } from "../providers/types.js";
 import { loadAppConfig, type AppConfig } from "../config.js";
 import { createAmapTools } from "../tools/index.js";
 import { TripPlanStore } from "../trip/store.js";
@@ -15,6 +16,7 @@ import { TRAVEL_AGENT_SYSTEM_PROMPT } from "./system-prompt.js";
 
 export interface CreateTravelSessionOptions {
   config?: AppConfig;
+  providers?: TravelProviders;
   /** 是否把会话持久化到 Pi 的 session 目录，默认内存态 */
   persistSession?: boolean;
   /** 覆盖系统提示词，仅供实验对比使用 */
@@ -26,7 +28,7 @@ export interface CreateTravelSessionOptions {
 export interface TravelSession {
   session: AgentSession;
   config: AppConfig;
-  amap: AmapClient;
+  amap: TravelProviders;
   tools: ToolDefinition[];
   tripStore: TripPlanStore;
   dispose(): void;
@@ -44,12 +46,7 @@ export async function createTravelSession(
   const config = options.config ?? loadAppConfig();
   const tripStore = options.tripStore ?? new TripPlanStore();
 
-  const amap = new AmapClient({
-    key: config.amap.key,
-    baseUrl: config.amap.baseUrl,
-    qps: config.amap.qps,
-    timeoutMs: config.amap.timeoutMs,
-  });
+  const amap = options.providers ?? createTravelProviders(config);
 
   const tools = createAmapTools({
     amap,

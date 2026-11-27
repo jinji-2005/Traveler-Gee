@@ -1,5 +1,5 @@
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
-import type { AmapClient } from "../amap/client.js";
+import type { TravelProviders } from "../providers/types.js";
 import { createGeocodeTool } from "./geocode.js";
 import { createPlanRouteTool } from "./plan-route.js";
 import { createPoiDetailTool } from "./poi-detail.js";
@@ -13,7 +13,7 @@ import { createWeatherTool } from "./weather.js";
 import type { TripPlanStore } from "../trip/store.js";
 
 export interface AmapToolDeps {
-  amap: AmapClient;
+  amap: TravelProviders;
   dataDir: string;
   projectRoot: string;
   tripStore: TripPlanStore;

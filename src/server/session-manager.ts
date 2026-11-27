@@ -1,3 +1,4 @@
+import { createTravelProviders } from "../providers/index.js";
 import { randomUUID } from "node:crypto";
 import type { Response } from "express";
 import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent";
@@ -122,8 +123,8 @@ export class WebSession {
     this.unsubscribeStore = travel.tripStore.subscribe(this.handleStoreEvent);
   }
 
-  static async create(config: AppConfig): Promise<WebSession> {
-    const travel = await createTravelSession({ config });
+  static async create(config: AppConfig, providers = createTravelProviders(config)): Promise<WebSession> {
+    const travel = await createTravelSession({ config, providers });
     return new WebSession(travel);
   }
 
@@ -457,7 +458,10 @@ export class SessionManager {
   private readonly sessions = new Map<string, WebSession>();
   private readonly sweeper: NodeJS.Timeout;
 
-  constructor(private readonly config: AppConfig) {
+  constructor(
+    private readonly config: AppConfig,
+    private readonly providers = createTravelProviders(config),
+  ) {
     this.sweeper = setInterval(() => this.sweepIdle(), SWEEP_INTERVAL_MS);
     this.sweeper.unref();
   }
@@ -470,7 +474,7 @@ export class SessionManager {
       if (!oldest) throw new BusyError();
       this.remove(oldest.id);
     }
-    const session = await WebSession.create(this.config);
+    const session = await WebSession.create(this.config, this.providers);
     this.sessions.set(session.id, session);
     return session;
   }

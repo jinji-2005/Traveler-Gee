@@ -1,5 +1,5 @@
 import JSZip from "jszip";
-import type { AmapClient } from "../amap/client.js";
+import type { MapProvider } from "../providers/types.js";
 import { renderRouteMap, type MapLeg, type MapStop } from "../render/route-map.js";
 import { fitViewport } from "../render/projection.js";
 import type { TripPlan } from "../trip/types.js";
@@ -21,7 +21,7 @@ export interface PlanArchive {
 export async function buildPlanArchive(input: {
   plan: TripPlan;
   legs: PlanLegsResponse;
-  amap: AmapClient;
+  amap: MapProvider;
 }): Promise<PlanArchive> {
   const { plan, legs, amap } = input;
   const warnings: string[] = [];
@@ -58,7 +58,7 @@ export async function buildPlanArchive(input: {
 }
 
 async function renderDayMap(
-  amap: AmapClient,
+  amap: MapProvider,
   plan: TripPlan,
   day: TripPlan["days"][number],
   dayLegs: PlanLeg[],

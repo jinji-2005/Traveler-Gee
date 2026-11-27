@@ -1,10 +1,10 @@
 import { defineTool } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import type { AmapClient } from "../amap/client.js";
+import type { PlaceProvider } from "../providers/types.js";
 import { parseLngLat } from "../amap/normalize.js";
 import { jsonResult } from "./result.js";
 
-export function createRegeocodeTool(amap: AmapClient) {
+export function createRegeocodeTool(amap: PlaceProvider) {
   return defineTool({
     name: "amap_regeocode",
     label: "逆地理编码",
