@@ -4,6 +4,7 @@ import { defineTool } from "@earendil-works/pi-coding-agent";
 import type { PlaceProvider, RouteProvider } from "../../providers/types.js";
 import type { TripPlanStore } from "../../trip/store.js";
 import { jsonResult } from "../../tools/result.js";
+import { describeSchedule } from "../../tools/plan-view.js";
 import { hotelSearchSchema, searchHotels } from "./search.js";
 
 /** 搜索并保存酒店候选，按实际样本通勤和地铁距离比较。 */
@@ -34,12 +35,14 @@ export function createHotelSelectTool(store: TripPlanStore, planning: PlanningRo
       signal?.throwIfAborted();
       const plan = store.selectHotel(hotelId, store.getRevision());
       const routes = plan && await planning.routes(plan, signal);
-      return jsonResult({
+      const summary = {
         selectedHotel: store.snapshot().selectedHotel,
-        planId: plan?.id,
-        schedule: routes?.schedule,
         routesTruncated: routes?.truncated,
-      });
+      };
+      return jsonResult(
+        { ...summary, planId: plan?.id, schedule: routes?.schedule },
+        { ...summary, schedule: plan && describeSchedule(plan, routes?.schedule) },
+      );
     },
   });
 }

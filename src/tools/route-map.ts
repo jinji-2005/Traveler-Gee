@@ -14,6 +14,7 @@ import { renderRouteMap, type MapLeg, type MapStop } from "../render/route-map.j
 import type { TripPlanStore } from "../trip/store.js";
 import { distanceMeters, parsePolyline } from "../utils/geo.js";
 import { jsonResult } from "./result.js";
+import { planTargetSchema, resolvePlanTarget } from "./plan-target.js";
 
 const MAX_STOPS = 12;
 /** auto 模式下，直线距离小于该值优先步行（1.5 公里内步行通常比地铁门到门更快） */
@@ -209,9 +210,7 @@ export function createRouteMapTool(deps: RouteMapToolDeps) {
     description:
       "把一天的行程渲染成一张完整的路线图：按顺序编号的停留点、步行段（虚线）、公交/地铁段（实线），并在每段上标注线路名、上车站到站和最近出入口（如「地铁10号线 南京东路3号口 → 豫园1号口」）。方案确定后调用一次即可，不要为单个地点单独出图；细节图由前端按需放大。",
     parameters: Type.Object({
-      planId: Type.Optional(
-        Type.String({ description: "trip_save_plan 返回的方案 id；与 stops 二选一" }),
-      ),
+      target: Type.Optional(planTargetSchema),
       day: Type.Optional(
         Type.String({ description: "方案中的某一天：标签（如「第一天」）或从 1 开始的序号，默认第一天" }),
       ),
@@ -222,7 +221,7 @@ export function createRouteMapTool(deps: RouteMapToolDeps) {
             location: Type.String({ description: "坐标「经度,纬度」" }),
             time: Type.Optional(Type.String({ description: "到达时间 HH:mm" })),
           }),
-          { description: "直接给出一组按顺序的停留点；与 planId 二选一" },
+          { description: "临时路线的停留点；与 target 二选一，两者均省略时使用当前选中方案" },
         ),
       ),
       city: Type.Optional(
@@ -244,16 +243,16 @@ export function createRouteMapTool(deps: RouteMapToolDeps) {
       showLegLabels: Type.Optional(
         Type.Boolean({ description: "是否显示每段的线路与耗时标签，默认 true", default: true }),
       ),
-    }),
+    }, { additionalProperties: false }),
     async execute(_toolCallId, params, signal) {
       const warnings: string[] = [];
       let stops: MapStop[] = [];
       let title = params.title;
       let sharedLegs: MapLeg[] | undefined;
 
-      if (params.planId) {
-        const plan = deps.tripStore.get(params.planId);
-        if (!plan) throw new Error(`方案 ${params.planId} 不存在，请先调用 trip_save_plan`);
+      if (params.target && params.stops) throw new Error("请选择已保存的方案或提供临时停留点");
+      if (!params.stops) {
+        const plan = resolvePlanTarget(deps.tripStore, params.target ?? "current");
         const day = resolveDay(plan.days, params.day);
         stops = day.stops.map((stop) => ({
           name: stop.name,
@@ -275,7 +274,7 @@ export function createRouteMapTool(deps: RouteMapToolDeps) {
           return { name: stop.name, time: stop.time, location };
         });
       } else {
-        throw new Error("需要提供 planId（已保存的方案）或 stops（临时路线）");
+        throw new Error("请至少提供 2 个临时停留点");
       }
 
       if (stops.length < 2) throw new Error("至少需要 2 个停留点才能画路线");
@@ -329,8 +328,7 @@ export function createRouteMapTool(deps: RouteMapToolDeps) {
       signal?.throwIfAborted();
       await writeFile(absolutePath, png);
 
-      return jsonResult({
-        filePath: relative(deps.projectRoot, absolutePath),
+      const summary = {
         title: title ?? "行程路线图",
         imageWidth: viewport.width * viewport.scale,
         imageHeight: viewport.height * viewport.scale,
@@ -352,7 +350,8 @@ export function createRouteMapTool(deps: RouteMapToolDeps) {
         })),
         warnings,
         notice: "底图版权归高德所有，请保留水印；图中耗时来自实时路网，营业信息以现场为准。",
-      });
+      };
+      return jsonResult({ ...summary, filePath: relative(deps.projectRoot, absolutePath) }, summary);
     },
   });
 }

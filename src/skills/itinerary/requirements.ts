@@ -13,7 +13,8 @@ export function createRecordRequirementsTool(store: TripPlanStore) {
     async execute(_id, params, signal) {
       signal?.throwIfAborted();
       const result = store.updateWorkspace({ requirements: params }, store.getRevision());
-      return jsonResult({ revision: result.revision, requirements: result.requirements });
+      const summary = { requirements: result.requirements };
+      return jsonResult({ ...summary, revision: result.revision }, summary);
     },
   });
 }

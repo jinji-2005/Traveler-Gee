@@ -354,15 +354,17 @@ test("Agent 的行程建议需经人工确认，支持拒绝、编辑应用和�
     assert.ok(tool);
     const stage = async () => {
       const result = await tool.execute("suggest", {
-        planId: original.id, title: "建议方案", changeReason: "减少折返",
+        operation: "update", target: "current", title: "建议方案", changeReason: "减少折返",
         days: original.days.map((day) => ({
           label: day.label,
-          stops: day.stops.map((stop) => ({ ...stop, location: `${stop.location.lng},${stop.location.lat}` })),
+          stops: day.stops.map(({ id: _id, ...stop }) => ({ ...stop, location: `${stop.location.lng},${stop.location.lat}` })),
         })),
       }, undefined, undefined, {} as never);
       assert.equal((result.details as { pendingApproval: boolean }).pendingApproval, true);
       const proposal = store.getProposal();
       assert.ok(proposal);
+      assert.ok(result.content.every((item) => item.type !== "text" ||
+        (!item.text.includes(original.id) && !item.text.includes(proposal.id))));
       return proposal;
     };
     const decide = (id: string, body: object) => fetch(
