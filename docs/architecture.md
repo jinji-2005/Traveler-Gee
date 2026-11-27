@@ -130,7 +130,11 @@ Agent、对话上下文和 `TripPlanStore`，刷新页面只重连 SSE，不会�
 下一轮对话模型看到的就是最新版，不需要用户重复描述。
 Agent 运行期间拒绝编辑（409），避免和模型的写入互相覆盖。
 
-### 5.3 Pi Skills
+### 5.3 Domain Skills
+
+启动时静态组合 `src/skills/*/SKILL.md`，注册现有 TypeBox 工具。景点、酒店和美食可复用地点工具。
+
+#### Pi Skills 扩展
 
 若需要「签证提醒」「行李清单」这类知识型能力，可在 `.pi/skills/` 下增加 skill，
 并在 `agent/session.ts` 把 `noSkills` 改为 `false`，同时加回 `noContextFiles` 的取舍评估。

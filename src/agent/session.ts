@@ -9,7 +9,7 @@ import {
 import { createTravelProviders } from "../providers/index.js";
 import type { TravelProviders } from "../providers/types.js";
 import { loadAppConfig, type AppConfig } from "../config.js";
-import { createAmapTools } from "../tools/index.js";
+import { createTravelTools, loadSkillInstructions } from "../skills/index.js";
 import { TripPlanStore } from "../trip/store.js";
 import { createModelRuntime, resolveModel } from "./model.js";
 import { TRAVEL_AGENT_SYSTEM_PROMPT } from "./system-prompt.js";
@@ -48,7 +48,7 @@ export async function createTravelSession(
 
   const amap = options.providers ?? createTravelProviders(config);
 
-  const tools = createAmapTools({
+  const tools = createTravelTools({
     amap,
     dataDir: config.dataDir,
     projectRoot: config.projectRoot,
@@ -60,6 +60,8 @@ export async function createTravelSession(
 
   // 运行期 Agent 只使用本项目的旅行提示词与工具，不加载编码类技能和 AGENTS.md，
   // 保证行为可复现。需要引入 Pi skills 时，把 noSkills 改为 false 即可。
+  const systemPrompt = options.systemPrompt ??
+    [TRAVEL_AGENT_SYSTEM_PROMPT, loadSkillInstructions(config.projectRoot)].join("\n\n");
   const resourceLoader = new DefaultResourceLoader({
     cwd: config.projectRoot,
     agentDir: getAgentDir(),
@@ -68,7 +70,7 @@ export async function createTravelSession(
     noPromptTemplates: true,
     noThemes: true,
     noContextFiles: true,
-    systemPromptOverride: () => options.systemPrompt ?? TRAVEL_AGENT_SYSTEM_PROMPT,
+    systemPromptOverride: () => systemPrompt,
     appendSystemPromptOverride: () => [],
   });
   await resourceLoader.reload();
