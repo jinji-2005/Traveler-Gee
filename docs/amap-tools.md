@@ -298,3 +298,5 @@
 `trip_save_plan` 拒绝活动时间重叠或停留跨午夜的草稿。用户明确指定固定活动时可设置 `stops[].locked=true`；更新时以 `stops[].id` 保留原活动及其日期、时间、地点和时长。
 
 `trip_save_plan` 支持可选 `citycode` 和 `transportMode`。默认 1.5 公里内步行，长距离有 citycode 优先公交，否则驾车。返回结构化交通摘要，完整折线由工作区及路线 API 提供。
+
+`trip_render_map` 使用 `planId` 时沿用方案路段与交通方式，`city`、`mode` 用于直接传 `stops` 的临时制图。已保存方案的公交地图显示高德提供的站名及线路，临时制图仍可查询地铁出入口。

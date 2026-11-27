@@ -1,10 +1,10 @@
 import JSZip from "jszip";
 import type { MapProvider } from "../providers/types.js";
-import { renderRouteMap, type MapLeg, type MapStop } from "../render/route-map.js";
+import { renderRouteMap, type MapStop } from "../render/route-map.js";
 import { fitViewport } from "../render/projection.js";
 import type { TripPlan } from "../trip/types.js";
 import { formatDistance, formatDuration } from "../utils/format.js";
-import { parsePolyline } from "../utils/geo.js";
+import { toMapLegs } from "../render/plan-legs.js";
 import type { PlanLeg, PlanLegsResponse } from "./session-manager.js";
 
 export interface PlanArchive {
@@ -69,21 +69,7 @@ async function renderDayMap(
     location: stop.location,
   }));
 
-  const mapLegs: MapLeg[] = [];
-  day.stops.forEach((stop, index) => {
-    const next = day.stops[index + 1];
-    if (!next) return;
-    const leg = dayLegs.find((item) => item.fromStopId === stop.id && item.toStopId === next.id);
-    if (!leg || !leg.polyline) return;
-    mapLegs.push({
-      from: index,
-      to: index + 1,
-      mode: leg.mode === "walking" ? "walk" : "driving",
-      distanceMeters: leg.distanceMeters,
-      durationSeconds: leg.durationSeconds,
-      polyline: parsePolyline(leg.polyline),
-    });
-  });
+  const mapLegs = toMapLegs(day, dayLegs);
 
   const points = [
     ...day.stops.map((stop) => stop.location),
@@ -139,7 +125,7 @@ export function planToMarkdown(
         if (leg && leg.polyline) {
           lines.push(
             `   - 前往「${next.name}」：${
-              leg.mode === "walking" ? "步行" : "驾车"
+              { walking: "步行", driving: "驾车", transit: "公共交通", bicycling: "骑行" }[leg.mode]
             } ${formatDistance(leg.distanceMeters)}，约 ${formatDuration(leg.durationSeconds)}`,
           );
         }

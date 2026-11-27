@@ -5,7 +5,10 @@ import { Type } from "typebox";
 import type { TravelProviders } from "../providers/types.js";
 import { findMetroHubNear, shortStationName } from "../amap/metro.js";
 import { parseLngLat } from "../amap/normalize.js";
-import type { LngLat } from "../amap/types.js";
+import { randomUUID } from "node:crypto";
+import type { PlanningRoutes } from "../planning/route.js";
+import { toMapLegs } from "../render/plan-legs.js";
+import type { TripDay } from "../trip/types.js";
 import { fitViewport } from "../render/projection.js";
 import { renderRouteMap, type MapLeg, type MapStop } from "../render/route-map.js";
 import type { TripPlanStore } from "../trip/store.js";
@@ -23,6 +26,7 @@ export interface RouteMapToolDeps {
   dataDir: string;
   projectRoot: string;
   tripStore: TripPlanStore;
+  planning?: PlanningRoutes;
 }
 
 interface BuildLegContext {
@@ -222,11 +226,11 @@ export function createRouteMapTool(deps: RouteMapToolDeps) {
         ),
       ),
       city: Type.Optional(
-        Type.String({ description: "公交/地铁规划所需的 citycode，如上海「021」；有公交段时必填" }),
+        Type.String({ description: "临时 stops 公交/地铁规划所需的 citycode，如上海「021」；有公交段时必填" }),
       ),
       mode: Type.Optional(
         Type.Union([Type.Literal("auto"), Type.Literal("walking"), Type.Literal("transit")], {
-          description: "auto 时 1.2 公里内步行、超出走公交/地铁，默认 auto",
+          description: "临时 stops 的 auto 模式在 1.5 公里内步行、超出走公交/地铁，默认 auto",
           default: "auto",
         }),
       ),
@@ -245,6 +249,7 @@ export function createRouteMapTool(deps: RouteMapToolDeps) {
       const warnings: string[] = [];
       let stops: MapStop[] = [];
       let title = params.title;
+      let sharedLegs: MapLeg[] | undefined;
 
       if (params.planId) {
         const plan = deps.tripStore.get(params.planId);
@@ -255,6 +260,13 @@ export function createRouteMapTool(deps: RouteMapToolDeps) {
           time: stop.time,
           location: stop.location,
         }));
+        const shared = await deps.planning?.routes(plan);
+        if (shared) {
+          const legs = shared.days[plan.days.indexOf(day)]?.legs ?? [];
+          sharedLegs = toMapLegs(day, legs);
+          warnings.push(...legs.flatMap((leg) => leg.error ? [leg.error] : []));
+          if (shared.truncated) warnings.push("路线达到查询上限，部分路段未绘制");
+        }
         title = title ?? `${plan.title} · ${day.label}`;
       } else if (params.stops && params.stops.length > 0) {
         stops = params.stops.map((stop, index) => {
@@ -271,8 +283,8 @@ export function createRouteMapTool(deps: RouteMapToolDeps) {
         throw new Error(`停留点最多 ${MAX_STOPS} 个，超出的请拆到另一天或分多张图`);
       }
 
-      const legs: MapLeg[] = [];
-      for (let index = 0; index < stops.length - 1; index += 1) {
+      const legs = sharedLegs ?? [];
+      for (let index = 0; !sharedLegs && index < stops.length - 1; index += 1) {
         legs.push(
           await buildLeg({
             amap: deps.amap,
@@ -312,7 +324,7 @@ export function createRouteMapTool(deps: RouteMapToolDeps) {
       });
 
       await mkdir(deps.dataDir, { recursive: true });
-      const absolutePath = join(deps.dataDir, `route-${Date.now()}.png`);
+      const absolutePath = join(deps.dataDir, `route-${randomUUID()}.png`);
       await writeFile(absolutePath, png);
 
       return jsonResult({
@@ -344,9 +356,9 @@ export function createRouteMapTool(deps: RouteMapToolDeps) {
 }
 
 function resolveDay(
-  days: Array<{ label: string; stops: Array<{ name: string; time: string; location: LngLat }> }>,
+  days: TripDay[],
   selector: string | undefined,
-): { label: string; stops: Array<{ name: string; time: string; location: LngLat }> } {
+): TripDay {
   const first = days[0];
   if (!first) throw new Error("方案里没有任何一天");
   if (!selector) return first;

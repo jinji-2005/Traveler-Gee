@@ -7,6 +7,9 @@ export interface PlanLeg {
   mode: RouteMode;
   status?: "verified" | "unknown";
   costYuan?: number;
+  line?: string;
+  boardStation?: string;
+  alightStation?: string;
   distanceMeters: number;
   durationSeconds: number;
   /** "lng,lat;lng,lat"；为空表示这次没算出来 */

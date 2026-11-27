@@ -73,8 +73,13 @@ export class PlanningRoutes {
             legs.push({ ...base, polyline: "", error: "高德未返回可行路线" });
             continue;
           }
+          const rides = route.legs?.filter((leg) => leg.mode !== "walk") ?? [];
+          const names = [...new Set(rides.flatMap((leg) => leg.lineName ? [leg.lineName] : []))];
           legs.push({
             ...base,
+            line: names.length ? names.join(" → ") : undefined,
+            boardStation: rides[0]?.fromStop,
+            alightStation: rides.at(-1)?.toStop,
             status: "verified",
             costYuan: route.costYuan,
             distanceMeters: route.distanceMeters,
