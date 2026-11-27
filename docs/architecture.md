@@ -98,7 +98,7 @@ Agent、对话上下文和 `TripPlanStore`，刷新页面只重连 SSE，不会�
 | `POST /api/sessions/:id/messages` | 发送消息，立即返回 202，回复通过 SSE 流式推送 |
 | `POST /api/sessions/:id/plans/:planId/select` | 标记当前采纳的方案 |
 | `PATCH /api/sessions/:id/plans/:planId` | 用户在网页上编辑方案（预算/停靠点），并把新版本同步给 Agent |
-| `GET /api/sessions/:id/plans/:planId/legs` | 相邻停靠点的真实步行/驾车路线（polyline、距离、耗时），按 revision 缓存 |
+| `GET /api/sessions/:id/plans/:planId/legs` | 按每站 `arriveBy` 规划相邻停靠点的真实路线，拆成分段（步行接驳 / 地铁线 / 公交 / 打车 / 铁路），带线路名、上下车站、进出站口、耗时与费用；按 revision 缓存 |
 | `GET /api/sessions/:id/plans/:planId/export` | 一键下载 zip：每天一张路线图 PNG + 行程方案 Markdown/JSON |
 | `PATCH /api/sessions/:id/plans/:planId` | 编辑方案：标题 / 摘要 / 总预算 / 停靠点，校验后写回并同步给 Agent |
 | `GET /api/sessions/:id/places?q=&city=` | 「添加地点」时搜索候选 POI（只返回名称、地址、坐标） |
@@ -111,6 +111,16 @@ Agent、对话上下文和 `TripPlanStore`，刷新页面只重连 SSE，不会�
 因此没有第二个 Key 也能完整演示。行程卡片来自 `trip_save_plan` 写入的结构化数据，
 并支持直接编辑：时间、名称、停留时长、备注、增删与排序、总预算；
 停止输入 700ms 后 PATCH 保存，标题旁显示「保存中 / 已同步 / 保存失败」。
+
+**布局以地图为主**：左侧窄栏是对话输入，中间大面积是地图，右侧是方案列表。
+网页会话会追加 `WEB_SURFACE_PROMPT`，要求模型聊天只写简短说明、完整行程放进方案（CLI 不追加）。
+
+**路段绘制**（`src/trip/legs.ts` 规划，`public/app.js` 绘制）：每段路按分段着色——
+步行灰色虚线、骑行橙色虚线、地铁蓝色、公交绿色、打车/自驾深灰、铁路紫色虚线，图例只列出现的方式。
+每段一个摘要标签（如「🚇 10号线→2号线 · 31分」），地铁首段标「X号口进」、末段标「X号口出」、换乘站标「换2号线」。
+地铁段先用 `findMetroHubNear` 找两端最近的站和离停靠点最近的出入口，再规划站到站，两端接驳步行单独规划。
+所有标签（地点名、路段摘要、进出站口）统一做屏幕坐标避让：按优先级挑候选位置，放不下就隐藏，缩放后重排；
+点击线条、标签或方案里的交通行会高亮该段、其余变淡，并在地图右上角展开分步详情卡片。
 
 地图与表单是联动的：点击地图标号会高亮并滚动到对应表单行，点击表单行会把地图移到该点；
 标号颜色按天区分。SVG 降级模式下支持滚轮缩放、拖拽平移、双击复位。

@@ -19,6 +19,8 @@ export interface CreateTravelSessionOptions {
   persistSession?: boolean;
   /** 覆盖系统提示词，仅供实验对比使用 */
   systemPrompt?: string;
+  /** 追加在系统提示词之后的段落，Web 服务层用它注入网页端输出约定 */
+  appendSystemPrompt?: string[];
   /** 复用外部行程存储（Web 服务层需要订阅变更），默认内部新建 */
   tripStore?: TripPlanStore;
 }
@@ -72,7 +74,7 @@ export async function createTravelSession(
     noThemes: true,
     noContextFiles: true,
     systemPromptOverride: () => options.systemPrompt ?? TRAVEL_AGENT_SYSTEM_PROMPT,
-    appendSystemPromptOverride: () => [],
+    appendSystemPromptOverride: () => options.appendSystemPrompt ?? [],
   });
   await resourceLoader.reload();
 

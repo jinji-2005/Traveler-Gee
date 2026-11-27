@@ -61,6 +61,7 @@ export class TripPlanStore {
       title: draft.title,
       summary: draft.summary,
       budgetYuan: draft.budgetYuan,
+      city: draft.city,
       days: buildDays(id, draft.days),
       revision: (existing?.revision ?? 0) + 1,
       createdAt: existing?.createdAt ?? now,
@@ -167,6 +168,7 @@ function buildDays(
         location: stop.location,
         kind: stop.kind ?? "sight",
         stayMinutes: stop.stayMinutes,
+        arriveBy: stop.arriveBy,
         note: stop.note,
       };
     }),
