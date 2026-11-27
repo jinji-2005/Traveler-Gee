@@ -224,8 +224,8 @@ export function createWebApp(options: { config: AppConfig }): WebApp {
       }
 
       try {
-        const photo = await session.photoForPlace(name, location);
-        res.json({ photo });
+        const place = await session.photosForPlace(name, location);
+        res.json({ place });
       } catch (error) {
         next(error);
       }

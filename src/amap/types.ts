@@ -50,6 +50,8 @@ export interface PoiSummary {
   costYuan?: number;
   openTime?: string;
   photoUrl?: string;
+  /** 高德 photos 数组里的全部图片，顺序与接口一致；photoUrl 是其中第一张 */
+  photoUrls?: string[];
   tag?: string;
 }
 

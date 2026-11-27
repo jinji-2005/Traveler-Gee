@@ -26,11 +26,15 @@ const els = {
   placePhotoName: document.getElementById("place-photo-name"),
   placePhotoAddr: document.getElementById("place-photo-addr"),
   placePhotoNote: document.getElementById("place-photo-note"),
+  placePhotoThumbs: document.getElementById("place-photo-thumbs"),
   placePhotoClose: document.getElementById("place-photo-close"),
   photoLightbox: document.getElementById("photo-lightbox"),
   photoLightboxImg: document.getElementById("photo-lightbox-img"),
   photoLightboxName: document.getElementById("photo-lightbox-name"),
   photoLightboxNote: document.getElementById("photo-lightbox-note"),
+  photoLightboxCount: document.getElementById("photo-lightbox-count"),
+  photoLightboxPrev: document.getElementById("photo-lightbox-prev"),
+  photoLightboxNext: document.getElementById("photo-lightbox-next"),
   photoLightboxClose: document.getElementById("photo-lightbox-close"),
 };
 
@@ -76,8 +80,9 @@ const state = {
   photoCache: new Map(),
   photoToken: 0,
   photoStop: null,
-  /** 当前卡片里展示的图片，供大图预览复用 */
-  photo: null,
+  /** 当前卡片里的地点图片集合，供缩略图和大图预览复用 */
+  place: null,
+  placePhotoIndex: 0,
 };
 
 const welcomeHTML = els.log.innerHTML;
@@ -441,6 +446,8 @@ function bindEvents() {
 
   els.placePhotoClose.addEventListener("click", closePlacePhoto);
   els.placePhotoImg.addEventListener("click", openPhotoLightbox);
+  els.photoLightboxPrev.addEventListener("click", () => stepPlacePhoto(-1));
+  els.photoLightboxNext.addEventListener("click", () => stepPlacePhoto(1));
   els.photoLightboxClose.addEventListener("click", closePhotoLightbox);
   els.photoLightbox.addEventListener("click", (event) => {
     if (event.target === els.photoLightbox) closePhotoLightbox();
@@ -449,7 +456,10 @@ function bindEvents() {
     els.photoLightboxNote.textContent = "图片加载失败，可能已被高德下架";
   });
   document.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && !els.photoLightbox.hidden) closePhotoLightbox();
+    if (els.photoLightbox.hidden) return;
+    if (event.key === "Escape") closePhotoLightbox();
+    else if (event.key === "ArrowLeft") stepPlacePhoto(-1);
+    else if (event.key === "ArrowRight") stepPlacePhoto(1);
   });
   els.placePhotoImg.addEventListener("error", () => {
     els.placePhotoImg.hidden = true;
@@ -1426,9 +1436,9 @@ async function showPlacePhoto(stop) {
     });
     const data = await fetchJson(`/api/sessions/${state.sessionId}/places/photo?${params}`);
     if (token !== state.photoToken) return;
-    const photo = data.photo ?? null;
-    state.photoCache.set(photoKey(stop), photo);
-    renderPhotoPanel(photo);
+    const place = data.place ?? null;
+    state.photoCache.set(photoKey(stop), place);
+    renderPhotoPanel(place);
   } catch {
     if (token !== state.photoToken) return;
     renderPhotoPanel(null, "图片加载失败，请稍后再试");
@@ -1443,59 +1453,136 @@ function openPhotoPanel(stop) {
   els.placePhotoAddr.textContent = "";
   els.placePhotoImg.hidden = true;
   els.placePhotoImg.removeAttribute("src");
+  els.placePhotoThumbs.innerHTML = "";
+  els.placePhotoThumbs.hidden = true;
   els.placePhotoNote.textContent = "正在查找地点图片…";
 }
 
-function renderPhotoPanel(photo, error) {
+function renderPhotoPanel(place, error) {
   if (!els.placePhoto) return;
   els.placePhoto.classList.remove("is-loading");
-  if (!photo) {
-    state.photo = null;
+  els.placePhotoThumbs.innerHTML = "";
+  els.placePhotoThumbs.hidden = true;
+  if (!place || !Array.isArray(place.photos) || place.photos.length === 0) {
+    state.place = null;
+    state.placePhotoIndex = 0;
     els.placePhotoImg.hidden = true;
     els.placePhotoNote.textContent = error ?? "高德暂无该地点的图片";
     return;
   }
-  state.photo = photo;
-  els.placePhotoName.textContent = photo.name;
-  els.placePhotoAddr.textContent = photo.address ?? "";
+  state.place = place;
+  state.placePhotoIndex = 0;
+  els.placePhotoName.textContent = place.name;
+  els.placePhotoAddr.textContent = place.address ?? "";
   els.placePhotoImg.hidden = false;
-  els.placePhotoImg.src = photo.photoUrl;
-  els.placePhotoImg.alt = `${photo.name} 的图片`;
   els.placePhotoImg.title = "点击查看大图";
   els.placePhotoNote.textContent = `${
-    photo.distanceMeters > 0 ? `距所选地点约 ${photo.distanceMeters} 米 · ` : ""
-  }图片来自高德 · 点击图片看大图`;
+    place.distanceMeters > 0 ? `距所选地点约 ${place.distanceMeters} 米 · ` : ""
+  }图片来自高德（${place.photos.length} 张）· 点击图片看大图`;
+  renderPhotoThumbs(place);
+  applyCardPhoto();
+}
+
+/** 多张图时在卡片里显示缩略图，点缩略图切换主图 */
+function renderPhotoThumbs(place) {
+  els.placePhotoThumbs.innerHTML = "";
+  const photos = place.photos ?? [];
+  els.placePhotoThumbs.hidden = photos.length < 2;
+  if (photos.length < 2) return;
+  photos.forEach((url, index) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = `place-photo-thumb${index === state.placePhotoIndex ? " is-active" : ""}`;
+    button.setAttribute("aria-label", `查看第 ${index + 1} 张图片`);
+    const img = document.createElement("img");
+    img.src = url;
+    img.alt = "";
+    img.loading = "lazy";
+    img.referrerPolicy = "no-referrer";
+    button.append(img);
+    button.addEventListener("click", (event) => {
+      event.stopPropagation();
+      selectPlacePhoto(index);
+    });
+    els.placePhotoThumbs.append(button);
+  });
+}
+
+function selectPlacePhoto(index) {
+  const photos = state.place?.photos ?? [];
+  if (!photos[index]) return;
+  state.placePhotoIndex = index;
+  els.placePhotoThumbs.querySelectorAll(".place-photo-thumb").forEach((thumb, thumbIndex) => {
+    thumb.classList.toggle("is-active", thumbIndex === index);
+  });
+  applyCardPhoto();
+  if (!els.photoLightbox.hidden) applyLightboxPhoto();
+}
+
+function applyCardPhoto() {
+  const place = state.place;
+  const url = place?.photos?.[state.placePhotoIndex];
+  if (!place || !url) return;
+  els.placePhotoImg.src = url;
+  els.placePhotoImg.alt = `${place.name} 的图片`;
 }
 
 function closePlacePhoto() {
   if (!els.placePhoto) return;
   state.photoToken += 1;
   state.photoStop = null;
-  state.photo = null;
+  state.place = null;
+  state.placePhotoIndex = 0;
   closePhotoLightbox();
   els.placePhoto.hidden = true;
   els.placePhoto.classList.remove("is-loading");
   els.placePhotoImg.removeAttribute("src");
   els.placePhotoImg.hidden = true;
+  els.placePhotoThumbs.innerHTML = "";
+  els.placePhotoThumbs.hidden = true;
 }
 
-/** 点卡片图片打开全屏大图；支持按钮、Esc、点遮罩关闭 */
+/** 点卡片图片打开全屏大图；支持按钮、Esc、点遮罩、左右方向键 */
 function openPhotoLightbox() {
-  const photo = state.photo;
-  if (!photo || !els.photoLightbox) return;
-  els.photoLightboxImg.src = photo.photoUrl;
-  els.photoLightboxImg.alt = `${photo.name} 大图`;
-  els.photoLightboxName.textContent = photo.name;
-  els.photoLightboxNote.textContent = photo.address ?? "";
+  if (!state.place?.photos?.length) return;
   els.photoLightbox.hidden = false;
   document.body.classList.add("lightbox-open");
+  applyLightboxPhoto();
   els.photoLightboxClose.focus();
+}
+
+function applyLightboxPhoto() {
+  const place = state.place;
+  const photos = place?.photos ?? [];
+  const url = photos[state.placePhotoIndex];
+  if (!place || !url) return;
+  els.photoLightboxImg.src = url;
+  els.photoLightboxImg.alt = `${place.name} 大图`;
+  els.photoLightboxName.textContent = place.name;
+  els.photoLightboxNote.textContent = place.address ?? "";
+  const multiple = photos.length > 1;
+  els.photoLightboxPrev.hidden = !multiple;
+  els.photoLightboxNext.hidden = !multiple;
+  els.photoLightboxCount.textContent = multiple
+    ? `${state.placePhotoIndex + 1} / ${photos.length}`
+    : "";
+}
+
+/** 在大图里左右切换，循环浏览 */
+function stepPlacePhoto(delta) {
+  const photos = state.place?.photos ?? [];
+  if (photos.length < 2) return;
+  const next = (state.placePhotoIndex + delta + photos.length) % photos.length;
+  selectPlacePhoto(next);
 }
 
 function closePhotoLightbox() {
   if (!els.photoLightbox || els.photoLightbox.hidden) return;
   els.photoLightbox.hidden = true;
   els.photoLightboxImg.removeAttribute("src");
+  els.photoLightboxPrev.hidden = true;
+  els.photoLightboxNext.hidden = true;
+  els.photoLightboxCount.textContent = "";
   document.body.classList.remove("lightbox-open");
 }
 

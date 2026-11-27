@@ -1,17 +1,20 @@
 import type { LngLat, PoiSummary } from "../amap/types.js";
 import { distanceMeters } from "../utils/geo.js";
 
-/** 地点图片：来自高德 POI 的 photos[0]，只保留对外展示需要的字段 */
-export interface PlacePhoto {
+/** 一个地点的图片集合：从高德 POI 的 photos 数组里挑出最多 8 张 */
+export interface PlacePhotos {
   name: string;
   address?: string;
-  photoUrl: string;
   /** 命中 POI 与所选地点的直线距离（米） */
   distanceMeters: number;
+  /** 封面图在前；不足 3 张时从同名/包含名称的其他 POI 补图 */
+  photos: string[];
 }
 
 /** 只允许高德图片域名，避免把外部 URL 直接塞进 <img> */
 const PHOTO_HOST_SUFFIXES = [".autonavi.com", ".amap.com"];
+const MAX_PHOTOS = 8;
+const MIN_PHOTOS = 3;
 
 /** 判断图片 URL 是否来自高德允许的域名 */
 export function isAmapPhotoUrl(value: string | undefined): boolean {
@@ -65,45 +68,82 @@ function nameMatchRank(name: string, preferredName: string | undefined): number 
   return 2;
 }
 
+interface RankedPoi {
+  poi: PoiSummary;
+  sourceRank: number;
+  nameRank: number;
+  distance: number;
+}
+
 /**
- * 从候选 POI 里挑一个「有图且离目标点最近」的。
- * 排序键：封面图优先 → 同名优先 → 距离近优先，避免同名 POI 配错图或配到评论图。
+ * 从候选 POI 里挑出「最匹配」的一家，并返回它的一组图片。
+ * 排序键：封面图优先 → 同名优先 → 距离近优先；
+ * 主 POI 不足 3 张时，从同名/名称包含的其他 POI 补图，避免只看到一张。
  */
-export function pickPhotoPoi(
+export function pickPlacePhotos(
   pois: PoiSummary[],
   target: LngLat,
   options: PhotoLookupOptions = {},
-): PlacePhoto | undefined {
+): PlacePhotos | undefined {
   const maxDistanceMeters = options.maxDistanceMeters ?? 20_000;
   const preferredName = options.preferredName?.trim();
-  let best: PoiSummary | undefined;
-  let bestKey: [number, number, number] = [Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY];
+  const ranked: RankedPoi[] = [];
 
   for (const poi of pois) {
-    const photoUrl = poi.photoUrl;
-    if (!photoUrl || !isAmapPhotoUrl(photoUrl)) continue;
+    const urls = collectPhotoUrls(poi);
+    if (urls.length === 0) continue;
     const distance = distanceMeters(poi.location, target);
     if (distance > maxDistanceMeters) continue;
-
-    const key: [number, number, number] = [
-      photoSourceRank(photoUrl),
-      nameMatchRank(poi.name, preferredName),
+    ranked.push({
+      poi,
+      sourceRank: Math.min(...urls.map(photoSourceRank)),
+      nameRank: nameMatchRank(poi.name, preferredName),
       distance,
-    ];
-    if (compareKey(key, bestKey) < 0) {
-      best = poi;
-      bestKey = key;
+    });
+  }
+
+  ranked.sort((a, b) =>
+    compareKey(
+      [a.sourceRank, a.nameRank, a.distance],
+      [b.sourceRank, b.nameRank, b.distance],
+    ),
+  );
+
+  const best = ranked[0];
+  if (!best) return undefined;
+
+  const photos: string[] = [];
+  appendPhotos(photos, collectPhotoUrls(best.poi));
+  // 只有一张封面图时，从同名/包含名称的 POI 再补几张，保证至少 3 张
+  if (photos.length < MIN_PHOTOS) {
+    for (const candidate of ranked.slice(1)) {
+      if (candidate.nameRank > 1) continue;
+      appendPhotos(photos, collectPhotoUrls(candidate.poi));
+      if (photos.length >= MIN_PHOTOS) break;
     }
   }
 
-  const photoUrl = best?.photoUrl;
-  if (!best || !photoUrl) return undefined;
   return {
-    name: best.name,
-    address: best.address,
-    photoUrl,
-    distanceMeters: Math.round(bestKey[2]),
+    name: best.poi.name,
+    address: best.poi.address,
+    distanceMeters: Math.round(best.distance),
+    photos: photos.slice(0, MAX_PHOTOS),
   };
+}
+
+/** 取一个 POI 的全部图片，按「封面图优先」稳定排序 */
+function collectPhotoUrls(poi: PoiSummary): string[] {
+  const urls = poi.photoUrls ?? (poi.photoUrl ? [poi.photoUrl] : []);
+  return urls
+    .filter((url) => isAmapPhotoUrl(url))
+    .sort((a, b) => photoSourceRank(a) - photoSourceRank(b));
+}
+
+function appendPhotos(target: string[], urls: string[]): void {
+  for (const url of urls) {
+    if (target.length >= MAX_PHOTOS) return;
+    if (!target.includes(url)) target.push(url);
+  }
 }
 
 function compareKey(a: [number, number, number], b: [number, number, number]): number {

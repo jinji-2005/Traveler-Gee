@@ -10,7 +10,7 @@ import type { TripPlan, TripPlanPatch } from "../trip/types.js";
 import { planTripLegs, type PlanLegsResponse } from "../trip/legs.js";
 export type { LegSegment, PlanDayLegs, PlanLeg, PlanLegsResponse } from "../trip/legs.js";
 import { buildPlanArchive, type PlanArchive } from "./export-plan.js";
-import { pickPhotoPoi, type PlacePhoto } from "./place-photo.js";
+import { pickPlacePhotos, type PlacePhotos } from "./place-photo.js";
 
 /** 单个会话最多同时保留的方案数与闲置回收时间 */
 const MAX_SESSIONS = 8;
@@ -87,8 +87,8 @@ export class WebSession {
   private readonly exportCache = new Map<string, PlanArchive>();
   private readonly exportInflight = new Map<string, Promise<PlanArchive>>();
   /** 地点图片按「名称 + 坐标」缓存，避免每次点击都打高德 */
-  private readonly photoCache = new Map<string, PlacePhoto | null>();
-  private readonly photoInflight = new Map<string, Promise<PlacePhoto | null>>();
+  private readonly photoCache = new Map<string, PlacePhotos | null>();
+  private readonly photoInflight = new Map<string, Promise<PlacePhotos | null>>();
   private readonly unsubscribeAgent: () => void;
   private readonly unsubscribeStore: () => void;
 
@@ -181,7 +181,7 @@ export class WebSession {
    * 按「地点名 + 坐标」查高德 POI 图片，供地图点击时展示。
    * 优先周边搜索（避免同名异地），找不到再退回关键词搜索；同一地点在会话内缓存。
    */
-  async photoForPlace(name: string, location: LngLat): Promise<PlacePhoto | null> {
+  async photosForPlace(name: string, location: LngLat): Promise<PlacePhotos | null> {
     const key = `${name}|${location.lng.toFixed(5)},${location.lat.toFixed(5)}`;
     if (this.photoCache.has(key)) return this.photoCache.get(key) ?? null;
     const inflight = this.photoInflight.get(key);
@@ -209,7 +209,7 @@ export class WebSession {
         ];
         return this.rememberPhoto(
           key,
-          pickPhotoPoi(pois, location, { preferredName: name }) ?? null,
+          pickPlacePhotos(pois, location, { preferredName: name }) ?? null,
         );
       } finally {
         this.photoInflight.delete(key);
@@ -221,7 +221,7 @@ export class WebSession {
   }
 
   /** 会话内只保留最近 100 条图片结果，避免长会话无限增长 */
-  private rememberPhoto(key: string, photo: PlacePhoto | null): PlacePhoto | null {
+  private rememberPhoto(key: string, photo: PlacePhotos | null): PlacePhotos | null {
     this.photoCache.set(key, photo);
     if (this.photoCache.size > 100) {
       const oldest = this.photoCache.keys().next().value;
