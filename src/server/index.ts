@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { TravelProviders } from "../providers/types.js";
 import { registerHotelRoutes } from "./hotels.js";
 import { WorkspaceConflictError } from "../trip/store.js";
@@ -138,8 +139,24 @@ export function createWebApp(options: { config: AppConfig; providers?: TravelPro
       res.status(409).json({ error: "上一条消息还在处理中，请稍候" });
       return;
     }
-    res.status(202).json({ accepted: true });
-    void session.prompt(text);
+    const turnId = randomUUID();
+    res.status(202).json({ accepted: true, turnId });
+    void session.prompt(text, turnId);
+  });
+
+  app.post("/api/sessions/:id/messages/abort", (req, res) => {
+    const session = manager.get(req.params.id);
+    if (!session) {
+      res.status(404).json({ error: "会话不存在或已过期" });
+      return;
+    }
+    const turnId: unknown = req.body?.turnId;
+    if (typeof turnId !== "string" || !turnId) {
+      res.status(400).json({ error: "请提供本轮消息的 turnId" });
+      return;
+    }
+    const accepted = session.interrupt(turnId);
+    res.status(accepted ? 202 : 200).json({ accepted });
   });
 
   app.patch("/api/sessions/:id/plans/:planId", (req: Request, res: Response) => {
@@ -167,12 +184,48 @@ export function createWebApp(options: { config: AppConfig; providers?: TravelPro
       const plan = session.updatePlan(planId, patch);
       res.json({ ok: true, plan });
     } catch (error) {
-      if (error instanceof BusyError) {
+      if (error instanceof BusyError || error instanceof WorkspaceConflictError) {
         res.status(409).json({ error: error.message });
         return;
       }
       const message = error instanceof Error ? error.message : "保存失败";
       res.status(message.includes("不存在") ? 404 : 400).json({ error: message });
+    }
+  });
+
+  app.post("/api/sessions/:id/plan-proposals/:proposalId/decision", async (req, res, next) => {
+    const session = manager.get(req.params.id);
+    if (!session) {
+      res.status(404).json({ error: "会话不存在或已过期" });
+      return;
+    }
+    if (session.busy) {
+      res.status(409).json({ error: "当前回合还在生成，请稍候" });
+      return;
+    }
+    const action: unknown = req.body?.action;
+    if (action !== "apply" && action !== "reject") {
+      res.status(400).json({ error: "action 必须为 apply 或 reject" });
+      return;
+    }
+    let plan;
+    try {
+      const patch = action === "apply" && req.body.patch !== undefined ? parsePlanPatch(req.body.patch) : undefined;
+      plan = session.travel.tripStore.decideProposal(req.params.proposalId, action, patch);
+    } catch (error) {
+      res.status(error instanceof WorkspaceConflictError ? 409 : 400)
+        .json({ error: error instanceof Error ? error.message : "处理行程建议失败" });
+      return;
+    }
+    if (plan === undefined) {
+      res.status(404).json({ error: "这条行程建议已处理或不存在" });
+      return;
+    }
+    try {
+      const routes = plan ? await session.travel.planning.routes(plan) : undefined;
+      res.json({ ok: true, plan, schedule: routes?.schedule });
+    } catch (error) {
+      next(error);
     }
   });
 
@@ -300,6 +353,10 @@ export function createWebApp(options: { config: AppConfig; providers?: TravelPro
   app.use((error: unknown, _req: Request, res: Response, _next: NextFunction) => {
     if (error instanceof BusyError) {
       res.status(429).json({ error: error.message });
+      return;
+    }
+    if (error instanceof SyntaxError && "status" in error && error.status === 400) {
+      res.status(400).json({ error: "请求体不是有效的 JSON" });
       return;
     }
     console.error("[web] 请求处理失败：", error);

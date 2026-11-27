@@ -1,148 +1,53 @@
-# 架构说明
+# 行迹后端架构
 
-## 1. 总体结构
+行迹在一个 Node.js 进程中运行。Express 与 CLI 共用 Pi SDK 旅行会话，Web 会话各有自己的对话和旅行工作区，整个 Web 应用共用高德客户端及其限流队列。
 
-```
-┌──────────────────────────────────────────────┐
-│ src/index.ts          CLI：REPL / 单次问答    │
-└───────────────────┬──────────────────────────┘
-                    │ createTravelSession()
-┌───────────────────▼──────────────────────────┐
-│ src/agent/session.ts   会话装配               │
-│  ├── config.ts               环境变量与校验   │
-│  ├── agent/model.ts          ModelRuntime     │
-│  ├── agent/system-prompt.ts  行为约定         │
-│  └── tools/index.ts          10 个工具         │
-└───────────────────┬──────────────────────────┘
-                    │ ToolDefinition.execute()
-┌───────────────────▼──────────────────────────┐
-│ src/tools/*.ts    参数校验 + 结果整形         │
-└───────────────────┬──────────────────────────┘
-                    │ 类型化方法调用
-┌───────────────────▼──────────────────────────┐
-│ src/amap/client.ts    限流 / 重试 / 错误码    │
-│ src/amap/normalize.ts 高德脏数据 → 领域对象   │
-│ src/amap/types.ts     LngLat / Poi / Route    │
-└───────────────────┬──────────────────────────┘
-                    │ HTTPS
-              restapi.amap.com
-```
+| 模块 | 职责 | 入口 |
+| --- | --- | --- |
+| Agent Harness | 模型、回合、工具装配及最新工作区上下文 | `src/agent/session.ts`、`context.ts`、`model.ts` |
+| Domain Skills | 定义旅行任务的操作说明、TypeBox 工具及领域逻辑 | `src/skills/index.ts` 和各领域的 `SKILL.md` |
+| Travel Workspace | 维护需求、收藏、候选、住宿选择和多个带版本的行程 | `src/trip/store.ts`、`types.ts`、`routes.ts` |
+| Planning Engine | 查询相邻交通、核验停留和通勤时间、建议更短的景点顺序 | `src/planning/` |
+| Extensible Providers | 定义地点、路线、天气、地图接口，并装配共享的数据实现 | `src/providers/`、`src/amap/` |
 
-依赖方向单一：上层可以依赖下层，下层不知道上层的存在。
-换地图供应商时只需要重写 `src/amap/`。
+## 目录结构
 
-路线图不由高德直接出，而是 `src/render/` 自绘：`projection.ts` 把经纬度换算成像素，`route-map.ts` 生成 SVG 叠加层（编号、折线、换乘标签），最后由 `sharp` 与高德底图合成 PNG。原因见第 3 节「路线图渲染」。
-
-## 2. 一次用户请求的完整链路
-
-```
-用户: "帮我规划上海两日游"
-  │
-  ├─ session.prompt(text)
-  │     └─ Pi 把消息 + 10 个工具 schema + 系统提示词发给模型
-  │
-  ├─ 模型决定调用 amap_geocode("外滩", "上海")
-  │     └─ ToolDefinition.execute → AmapClient.geocode
-  │           ├─ QPS 队列排队
-  │           ├─ GET /v3/geocode/geo
-  │           └─ normalizeGeocodes → [{ location, citycode, ... }]
-  │
-  ├─ 模型决定调用 amap_search_poi / amap_plan_route / amap_weather
-  │     └─ 同上，逐次返回精简后的 JSON
-  │
-  ├─ 模型决定调用 trip_render_map
-  │     ├─ 逐段查路径（步行/地铁），地铁段吸附最近站点并选出入口
-  │     ├─ 拉高德底图 → SVG 叠加线路与标签 → sharp 合成
-  │     └─ 写入 data/route-*.png → 返回文件路径与每段摘要
-  │
-  └─ 模型输出 Markdown 行程方案
+```text
+src/
+├── index.ts           CLI
+├── config.ts          环境变量与运行配置
+├── agent/             Pi 会话、模型、提示词与每轮上下文
+├── skills/            行程、景点、交通、住宿、餐饮、天气
+├── tools/             复用既有地点、导航、天气、行程与制图工具
+├── trip/              会话工作区、版本、行程与交通数据结构
+├── planning/         route / schedule / validate / optimize
+├── providers/        外部数据契约与装配入口
+├── amap/             高德 REST、重试、限流、数据清洗
+├── render/           折线投影、SVG 和 Sharp PNG
+├── server/           Express、SSE、酒店路由、编辑校验与导出
+└── utils/            纯函数
 ```
 
-工具结果通过 `session.subscribe` 实时打印，CLI 只负责渲染，不参与业务。
+## 从一次对话到可编辑方案
 
-## 3. 关键设计决策
+1. Express 接收消息并返回 202。Harness 读取最新工作区，使用隐藏的 Pi 自定义消息传入当前方案、需求和住宿，其余方案带标识和版本。
+2. 模型调用地点、餐饮或酒店等技能，确定每日主题和停留点。已知旅行需求由 `trip_record_requirements` 增量写入。模型负责说明推荐理由、备选方案和缺失数据。
+3. `trip_save_plan` 验证时间重叠和锁定活动，保存后规划相邻交通。Planning Engine 计算最早到达时间、标出交通冲突和未知路段。最近邻排序仅提供建议，首末、固定活动和非景点保持锚定。
+4. 同方案版本的路线请求合并，结果附到方案。修改坐标或交通方式会使对应路段重新查询，未变的成功路线在会话内短期复用。晚返回的旧版本结果无法覆盖新方案。
+5. 路线 JSON、已保存方案的 PNG 和 ZIP 导出共用折线。后端用 SVG 叠加路线、站点和停留点标注，通过 Sharp 与高德底图合成。原临时行程制图仍可查询地铁出入口。
+6. 浏览器可用当前回合标识请求停止。Harness 取消模型和工具执行，会话等当前工具退出后再接收下一轮。
+7. 网页 Agent 提交对已选方案的修改时，将草稿和核验结果放入工作区的待确认建议。用户可应用、编辑后应用或拒绝；应用时核对选中方案与基线版本，再计算最终交通。
+8. 浏览器可读取新快照。工作区、酒店写入检查工作区版本，行程 PATCH 可携带方案版本；编辑与选中通过状态事件传给界面。
 
-| 决策 | 选择 | 理由 |
-|---|---|---|
-| Pi 集成方式 | SDK 进程内嵌入 | 后续接 Web 服务时可直接复用会话；RPC 需要额外进程 |
-| 工具注册方式 | `createAgentSession({ customTools })` | 比 extension 文件更轻，工具随代码走，类型安全 |
-| 系统提示词 | `systemPromptOverride` 整体替换 | 运行时是旅行助手，不是编码助手，默认提示词会干扰行为 |
-| 项目上下文 | `noContextFiles: true` | `AGENTS.md` 是给开发者看的，不应注入旅行 Agent 的上下文 |
-| 会话存储 | 默认 `inMemory` | 一个进程一个会话；持久化通过 `--persist` 显式开启 |
-| 高德接入 | REST 直连，不走 MCP | 需要自定义归一化、限流与结果裁剪；MCP 返回体积不可控 |
-| 限流 | Web 应用共享客户端的串行队列 | 免费 Key 3 QPS，并发请求必然触发 `10021` |
-| 错误处理 | 抛 `AmapError`，由 Pi 转成工具错误 | 模型能看到错误原因并自我修正 |
-| 路线图渲染 | 后端自绘 SVG + `sharp` 合成 | 高德静态地图只支持一条 `paths`、标注样式不可控；自绘才能同时画多段不同样式、编号和换乘文字 |
+## 技能与住宿
 
-更完整的取舍记录见 [`docs/adr/0001-agent-runtime-and-amap-access.md`](adr/0001-agent-runtime-and-amap-access.md)。
+技能文件静态注册。地点搜索与周边搜索由景点、住宿、餐饮共用，工具和 API 返回统一的领域对象。酒店先用城市、片区或周边 POI 检索，再对最多三家酒店比较地铁直线距离、实际样本通勤和可用评分。行政区和候选证据供 Agent 说明推荐理由。住宿选择保存在工作区，并将当前方案的可编辑酒店停留点及首末接驳更新为对应位置。
 
-## 4. 数据约定
+## 运行与边界
 
-- 坐标系一律 **GCJ-02**，字符串格式 `"经度,纬度"`，保留 6 位小数。
-- 距离单位米，时间单位秒；展示层再用 `utils/format.ts` 转成「公里 / 分钟」。
-- 价格单位元，来自高德时是估算值，输出时必须标注「仅供参考」。
-- `polyline` 是 `"lng,lat;lng,lat"` 串，可直接作为静态地图 `paths` 参数。
-
-## 5. 终端形态与扩展点
-
-### 5.1 Web 服务 + 前端可视化（已实现）
-
-`src/server/` 是一层薄 HTTP 服务，直接复用 `createTravelSession`：每个浏览器会话拥有独立的
-Agent、对话上下文和 `TripPlanStore`，刷新页面只重连 SSE，不会丢上下文。
-
-| 路由 | 作用 |
-|---|---|
-| `POST /api/sessions` | 新建会话，返回 `sessionId` |
-| `GET /api/sessions/:id` | 恢复会话：方案、当前选中项与纯文本对话历史 |
-| `GET /api/sessions/:id/events` | SSE 事件流：`ready` / `delta` / `tool_start` / `tool_end` / `plan_saved` / `done` |
-| `POST /api/sessions/:id/messages` | 发送消息，立即返回 202，回复通过 SSE 流式推送 |
-| `POST /api/sessions/:id/plans/:planId/select` | 标记当前采纳的方案 |
-| `PATCH /api/sessions/:id/plans/:planId` | 用户在网页上编辑方案（预算/停靠点），并把新版本同步给 Agent |
-| `GET /api/sessions/:id/plans/:planId/legs` | 相邻停靠点的真实步行/驾车路线（polyline、距离、耗时），按 revision 缓存 |
-| `GET /api/sessions/:id/plans/:planId/export` | 一键下载 zip：每天一张路线图 PNG + 行程方案 Markdown/JSON |
-| `PATCH /api/sessions/:id/plans/:planId` | 编辑方案：标题 / 摘要 / 总预算 / 停靠点，校验后写回并同步给 Agent |
-| `GET /api/sessions/:id/places?q=&city=` | 「添加地点」时搜索候选 POI（只返回名称、地址、坐标） |
-| `DELETE /api/sessions/:id` | 结束时释放 Agent |
-| `GET /api/config` | 下发浏览器地图所需的 JS API Key（不含模型 Key 与 Web 服务 Key） |
-| `GET /data/*` | 托管 `data/` 下的静态地图等运行期产物 |
-
-前端在 `public/`：原生 HTML/CSS/JS 单页，无构建、无框架。左侧对话消费 SSE；
-右侧地图优先使用高德 JS API（`AMAP_JS_KEY`），未配置或加载失败时自动降级为 SVG 坐标示意图，
-因此没有第二个 Key 也能完整演示。行程卡片来自 `trip_save_plan` 写入的结构化数据，
-并支持直接编辑：时间、名称、停留时长、备注、增删与排序、总预算；
-停止输入 700ms 后 PATCH 保存，标题旁显示「保存中 / 已同步 / 保存失败」。
-
-地图与表单是联动的：点击地图标号会高亮并滚动到对应表单行，点击表单行会把地图移到该点；
-标号颜色按天区分。SVG 降级模式下支持滚轮缩放、拖拽平移、双击复位。
-只有在增删或排序地点时才重绘地图，修改文字不会重置视野。
-
-### 5.2 行程状态（已实现）
-
-`src/trip/` 定义 `TripPlan / TripDay / TripStop` 与内存版 `TripPlanStore`。
-模型通过 `trip_save_plan` 写入结构化行程（可带 `planId` 覆盖更新），
-存储变更推给 SSE，前端渲染时间轴、地图和多方案标签页。
-每个会话最多保留 8 套方案，进程重启即清空；持久化留到后续版本。
-
-**网页编辑与 Agent 同步**：Workspace 维护旅行需求、收藏、方案与当前选中项。每轮通过 Pi 自定义消息注入最新快照，旧对话里的方案以快照为准。Agent 运行期间拒绝行程编辑（409）。
-
-### 5.3 Domain Skills
-
-启动时静态组合 `src/skills/*/SKILL.md`，注册现有 TypeBox 工具。景点、酒店和美食可复用地点工具。
-
-#### Pi Skills 扩展
-
-若需要「签证提醒」「行李清单」这类知识型能力，可在 `.pi/skills/` 下增加 skill，
-并在 `agent/session.ts` 把 `noSkills` 改为 `false`，同时加回 `noContextFiles` 的取舍评估。
-
-### 5.4 多模型 / 成本控制
-
-`agent/model.ts` 已支持任意 OpenAI 兼容端点。多模型路由可作为后续实验：
-简单查询走小模型，复杂排程走大模型。
-
-## 6. 已知限制
-
-- 天气接口只覆盖中国城市。
-- 公交规划需要 `citycode`，跨城方案需要分别提供起点与终点城市。
-- 静态地图只支持一条路线，多点行程需要分批出图。
-- 免费 Key 的日配额有限，批量测试前请确认配额。
-- 目前没有重试后的降级策略：工具失败会直接反馈给模型，由模型决定换查询方式。
+- 会话和工作区默认在进程内，行程每会话保留最多 8 份；服务重启后需重新建立工作区。
+- AmapClient 统一限流、超时、重试及数据归一化。Web 跨会话共享 QPS，回合预算默认 48 次、含重试，单次方案计算最多 24 个路段。
+- 高德路线为查询时的路网估算。未知交通标为 `unknown`，模型应说明待确认。天气仅覆盖高德支持区域和预报期限。
+- 酒店 POI 无实时可订状态与报价，结构化字段为 `availability:"unknown"` 和 `price:null`。工作区选择只记录计划住宿。
+- 短期复用发生在会话内。高德底图保留版权标识，地图和外部数据的保存、导出及分发应遵循账户授权和对应服务协议。[开放平台服务协议](https://lbs.amap.com/pages/terms) · [静态地图指南](https://lbs.amap.com/api/webservice/guide/api/staticmaps)
+- Pi 进程内嵌及高德 REST 的设计理由见 [ADR-0001](adr/0001-agent-runtime-and-amap-access.md)。HTTP 与流式事件见 [API 文档](api.md)，模型工具见 [工具文档](amap-tools.md)。

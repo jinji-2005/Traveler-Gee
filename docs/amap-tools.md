@@ -308,3 +308,7 @@
 `hotel_search` 接收可选 `city`、`area`、`keyword`、`citycode` 或 `center:{lng,lat}`。缺省时尝试使用选中行程或需求。返回最多 3 家酒店及候选覆盖的区域，按可用路线耗时、附近地铁和评分比较。未取得的指标为 `null`，房价和空房状态始终未知。
 
 `hotel_select({hotelId})` 保存用户确认的酒店，替换当前方案中未锁定的住宿停留点，计算受影响的相邻路线及首末接驳。
+
+`trip_record_requirements` 接收用户已明确提供的 `TripRequirements` 字段，按字段增量更新工作区并返回新版本及需求。
+
+`trip_save_plan` 增加可选 `changeReason`。网页会话传入当前选中方案的 `planId` 时返回 `pendingApproval:true` 和 `proposalId`，由用户在行程栏确认后写入。

@@ -61,3 +61,26 @@ test("仅日程变更时复用路线，改变地点后重新查询", async () =>
   await planning.routes(updated);
   assert.equal(calls, 2);
 });
+
+test("停止回合后忽略在途路线结果，并跳过后续路段", async () => {
+  const store = new TripPlanStore();
+  const plan = store.save({ title: "路线", days: [{ label: "第一天", stops: [
+    { name: "甲", time: "09:00", location: { lng: 121.4, lat: 31.2 } },
+    { name: "乙", time: "10:00", location: { lng: 121.41, lat: 31.2 } },
+    { name: "丙", time: "11:00", location: { lng: 121.42, lat: 31.2 } },
+  ] }] });
+  const controller = new AbortController();
+  let calls = 0;
+  let release = () => {};
+  const planning = new PlanningRoutes({ async planRoute() {
+    calls += 1;
+    await new Promise<void>((resolve) => { release = resolve; });
+    return undefined;
+  } }, store);
+  const pending = assert.rejects(planning.routes(plan, controller.signal), { name: "AbortError" });
+  controller.abort();
+  release();
+  await pending;
+  assert.equal(calls, 1);
+  assert.equal(store.get(plan.id)?.routes, undefined);
+});

@@ -13,9 +13,10 @@ export function createHotelSearchTool(provider: PlaceProvider & RouteProvider, s
     label: "搜索和比较酒店",
     description: "搜索区域或行程附近的酒店，给出可用评分、地铁直线距离及到行程样本景点的路线时间，返回适合讨论的行政区。房价与空房状态未知。",
     parameters: hotelSearchSchema,
-    async execute(_id, params) {
+    async execute(_id, params, signal) {
       const workspace = store.snapshot();
-      const result = await searchHotels(provider, workspace, params);
+      const result = await searchHotels(provider, workspace, params, signal);
+      signal?.throwIfAborted();
       store.setHotelCandidates(result.hotels, workspace.revision);
       return jsonResult(result);
     },
@@ -29,9 +30,10 @@ export function createHotelSelectTool(store: TripPlanStore, planning: PlanningRo
     label: "选择已确认的酒店",
     description: "用户明确确认某个酒店后，传入酒店候选 id，保存选择并更新行程交通。",
     parameters: Type.Object({ hotelId: Type.String({ minLength: 1, maxLength: 200 }) }),
-    async execute(_id, { hotelId }) {
+    async execute(_id, { hotelId }, signal) {
+      signal?.throwIfAborted();
       const plan = store.selectHotel(hotelId, store.getRevision());
-      const routes = plan && await planning.routes(plan);
+      const routes = plan && await planning.routes(plan, signal);
       return jsonResult({
         selectedHotel: store.snapshot().selectedHotel,
         planId: plan?.id,

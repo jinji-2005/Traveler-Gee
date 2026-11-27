@@ -5,7 +5,7 @@ import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent";
 import { createTravelSession, type TravelSession } from "../agent/session.js";
 import type { AppConfig } from "../config.js";
 import type { TripStoreEvent } from "../trip/store.js";
-import type { TripPlan, TripPlanPatch } from "../trip/types.js";
+import type { PlanProposal, TripPlan, TripPlanPatch } from "../trip/types.js";
 import type { PlanLegsResponse } from "../trip/routes.js";
 export type { PlanLeg, PlanLegsResponse } from "../trip/routes.js";
 import { buildPlanArchive, type PlanArchive } from "./export-plan.js";
@@ -37,10 +37,12 @@ export type ServerEvent =
       type: "ready";
       sessionId: string;
       busy: boolean;
+      turnId: string | null;
+      planProposal: PlanProposal | null;
       plans: TripPlan[];
       selectedPlanId: string | null;
     }
-  | { type: "status"; busy: boolean; note?: string }
+  | { type: "status"; busy: boolean; turnId?: string; note?: string }
   | { type: "assistant_start" }
   | { type: "delta"; text: string }
   | { type: "thinking"; text: string }
@@ -48,8 +50,10 @@ export type ServerEvent =
   | { type: "tool_end"; toolCallId: string; toolName: string; ok: boolean; durationMs: number }
   | { type: "plan_saved"; plan: TripPlan }
   | { type: "plan_selected"; planId: string }
+  | { type: "plan_proposal"; proposal: PlanProposal | null }
   | Extract<TripStoreEvent, { type: "workspace_updated" }>
   | { type: "done" }
+  | { type: "interrupted"; turnId: string }
   | { type: "error"; message: string };
 
 export class BusyError extends Error {
@@ -72,7 +76,10 @@ export interface ChatHistoryItem {
 export class WebSession {
   readonly id = randomUUID();
   readonly travel: TravelSession;
-  busy = false;
+  private turn: { id: string; controller: AbortController } | undefined;
+  get busy(): boolean {
+    return this.turn !== undefined;
+  }
   lastActive = Date.now();
 
   private readonly clients = new Set<Response>();
@@ -90,7 +97,7 @@ export class WebSession {
   }
 
   static async create(config: AppConfig, providers = createTravelProviders(config)): Promise<WebSession> {
-    const travel = await createTravelSession({ config, providers });
+    const travel = await createTravelSession({ config, providers, requirePlanApproval: true });
     return new WebSession(travel);
   }
 
@@ -108,6 +115,8 @@ export class WebSession {
       type: "ready",
       sessionId: this.id,
       busy: this.busy,
+      turnId: this.turn?.id ?? null,
+      planProposal: this.travel.tripStore.getProposal(),
       plans: this.travel.tripStore.list(),
       selectedPlanId: this.travel.tripStore.getSelectedId(),
     });
@@ -127,22 +136,40 @@ export class WebSession {
     return this.clients.size > 0;
   }
 
-  async prompt(text: string): Promise<void> {
+  /** 运行一轮对话，取消后仍等工具退出才释放会话。 */
+  async prompt(text: string, turnId: string): Promise<void> {
     if (this.busy) throw new BusyError();
-    this.busy = true;
+    const controller = new AbortController();
+    this.turn = { id: turnId, controller };
     this.lastActive = Date.now();
     this.replay = [];
-    this.broadcast({ type: "status", busy: true });
+    this.broadcast({ type: "status", busy: true, turnId });
     try {
-      await this.travel.prompt(text);
-      this.broadcast({ type: "done" });
+      await this.travel.prompt(text, controller.signal);
+      if (!controller.signal.aborted) this.broadcast({ type: "done" });
     } catch (error) {
-      this.broadcast({ type: "error", message: error instanceof Error ? error.message : String(error) });
+      if (!controller.signal.aborted) {
+        this.broadcast({ type: "error", message: error instanceof Error ? error.message : String(error) });
+      }
     } finally {
-      this.busy = false;
+      if (controller.signal.aborted) this.broadcast({ type: "interrupted", turnId });
+      this.turn = undefined;
       this.lastActive = Date.now();
-      this.broadcast({ type: "status", busy: false });
+      this.broadcast({ type: "status", busy: false, turnId });
     }
+  }
+
+  /** 只停止指定回合，避免延迟到达的请求影响下一轮。 */
+  interrupt(turnId: string): boolean {
+    const turn = this.turn;
+    if (!turn || turn.id !== turnId) return false;
+    if (!turn.controller.signal.aborted) {
+      turn.controller.abort();
+      void this.travel.session.abort().catch((error: unknown) => {
+        console.error("[web] 停止 Pi 会话失败", error);
+      });
+    }
+    return true;
   }
 
   selectPlan(planId: string): boolean {
@@ -234,6 +261,7 @@ export class WebSession {
   }
 
   dispose(): void {
+    if (this.turn) this.interrupt(this.turn.id);
     this.unsubscribeAgent();
     this.unsubscribeStore();
     for (const client of this.clients) client.end();
@@ -290,6 +318,9 @@ export class WebSession {
 
   private readonly handleStoreEvent = (event: TripStoreEvent): void => {
     this.broadcast(event.type === "plan_saved" ? { type: "plan_saved", plan: event.plan } : event);
+    if (event.type === "workspace_updated" && event.changed.includes("planProposal")) {
+      this.broadcast({ type: "plan_proposal", proposal: this.travel.tripStore.getProposal() });
+    }
     if (event.type !== "workspace_updated") {
       this.broadcast({
         type: "workspace_updated",

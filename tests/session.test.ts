@@ -18,6 +18,7 @@ const EXPECTED_TOOLS = [
   "hotel_search",
   "hotel_select",
   "trip_inspect_plan",
+  "trip_record_requirements",
   "trip_render_map",
   "trip_save_plan",
 ];

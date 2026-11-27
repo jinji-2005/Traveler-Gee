@@ -245,7 +245,7 @@ export function createRouteMapTool(deps: RouteMapToolDeps) {
         Type.Boolean({ description: "是否显示每段的线路与耗时标签，默认 true", default: true }),
       ),
     }),
-    async execute(_toolCallId, params) {
+    async execute(_toolCallId, params, signal) {
       const warnings: string[] = [];
       let stops: MapStop[] = [];
       let title = params.title;
@@ -260,7 +260,7 @@ export function createRouteMapTool(deps: RouteMapToolDeps) {
           time: stop.time,
           location: stop.location,
         }));
-        const shared = await deps.planning?.routes(plan);
+        const shared = await deps.planning?.routes(plan, signal);
         if (shared) {
           const legs = shared.days[plan.days.indexOf(day)]?.legs ?? [];
           sharedLegs = toMapLegs(day, legs);
@@ -285,6 +285,7 @@ export function createRouteMapTool(deps: RouteMapToolDeps) {
 
       const legs = sharedLegs ?? [];
       for (let index = 0; !sharedLegs && index < stops.length - 1; index += 1) {
+        signal?.throwIfAborted();
         legs.push(
           await buildLeg({
             amap: deps.amap,
@@ -325,6 +326,7 @@ export function createRouteMapTool(deps: RouteMapToolDeps) {
 
       await mkdir(deps.dataDir, { recursive: true });
       const absolutePath = join(deps.dataDir, `route-${randomUUID()}.png`);
+      signal?.throwIfAborted();
       await writeFile(absolutePath, png);
 
       return jsonResult({

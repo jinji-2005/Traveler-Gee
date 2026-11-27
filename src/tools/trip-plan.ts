@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+import type { PlanLegsResponse } from "../trip/routes.js";
 import type { PlanningRoutes } from "../planning/route.js";
 import { defineTool } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
@@ -12,20 +14,22 @@ const MAX_STOPS_PER_DAY = 15;
 const STOP_KINDS: TripStopKind[] = ["start", "sight", "food", "hotel", "transport", "other"];
 const TIME_PATTERN = /^([01]?\d|2[0-3]):[0-5]\d$/;
 
-export function createTripPlanTool(store: TripPlanStore, planning?: PlanningRoutes) {
+/** 保存新方案，网页已选方案的改动交由用户确认。 */
+export function createTripPlanTool(store: TripPlanStore, planning?: PlanningRoutes, requireApproval = false) {
   return defineTool({
     name: "trip_save_plan",
     label: "保存行程方案",
     description:
-      "把一份最终行程以结构化数据保存到网页，用户可以在网页上查看时间轴、地图和方案对比。方案确定后必须调用；一次对话里给出多套备选方案时，每套都单独调用一次（不要传 planId）。用户对同一方案提出修改后，带上原来的 planId 覆盖更新。坐标必须用前面工具返回的真实坐标。",
+      "把一份最终行程以结构化数据保存到网页，用户可以在网页上查看时间轴、地图和方案对比。方案确定后必须调用；一次对话里给出多套备选方案时，每套都单独调用一次（不要传 planId）。修改同一方案时带原 planId；网页已选方案的改动会生成待确认建议。坐标必须用前面工具返回的真实坐标。",
     parameters: Type.Object({
       citycode: Type.Optional(Type.String({ pattern: "^0[0-9]{2,3}$", description: "公交起终点同城 citycode，如上海 021" })),
       transportMode: Type.Optional(Type.Union([
         Type.Literal("walking"), Type.Literal("driving"), Type.Literal("transit"), Type.Literal("bicycling"),
       ])),
       planId: Type.Optional(
-        Type.String({ description: "要覆盖更新的方案 id；新建方案时省略" }),
+        Type.String({ description: "待修改方案的 id；新建方案时省略" }),
       ),
+      changeReason: Type.Optional(Type.String({ maxLength: 240, description: "说明建议调整的原因及重点" })),
       title: Type.String({ maxLength: 60, description: "方案标题，如「外滩豫园经典一日游」" }),
       summary: Type.Optional(
         Type.String({ maxLength: 240, description: "一句话概括，含天数、片区、适合人群" }),
@@ -60,14 +64,33 @@ export function createTripPlanTool(store: TripPlanStore, planning?: PlanningRout
         { minItems: 1, maxItems: MAX_DAYS, description: "按天组织的行程" },
       ),
     }),
-    async execute(_toolCallId, params) {
+    async execute(_toolCallId, params, signal) {
       const draft = { ...normalizeDraft(params), citycode: params.citycode, transportMode: params.transportMode };
       if (draft.transportMode === "transit" && !(draft.citycode ?? (params.planId && store.get(params.planId)?.citycode))) {
         throw new Error("公交规划需要 citycode，例如上海 021");
       }
+      signal?.throwIfAborted();
+      const current = params.planId ? store.get(params.planId) : undefined;
+      if (requireApproval && current && current.id === store.getSelectedId() && planning) {
+        const plan = store.previewUpdate(current.id, draft);
+        const before = current.routes ?? await planning.preview(current, signal);
+        const after = await planning.preview(plan, signal);
+        const proposal = {
+          id: randomUUID(), plan, baseRevision: current.revision, reason: params.changeReason?.trim(),
+          beforeSeconds: totalSeconds(before), afterSeconds: totalSeconds(after),
+          scheduleStatus: after.schedule?.status ?? "incomplete",
+        };
+        signal?.throwIfAborted();
+        store.stageProposal(proposal);
+        return jsonResult<Record<string, unknown>>({
+          planId: current.id, proposalId: proposal.id, pendingApproval: true,
+          beforeSeconds: proposal.beforeSeconds, afterSeconds: proposal.afterSeconds, schedule: after.schedule,
+          message: "建议已发到行程栏，等待用户确认，当前方案尚未改动。",
+        });
+      }
       const plan = store.save(draft, params.planId);
-      const routes = await planning?.routes(plan);
-      return jsonResult({
+      const routes = await planning?.routes(plan, signal);
+      return jsonResult<Record<string, unknown>>({
         routes: routes?.days.map((day) => ({
           label: day.label,
           legs: day.legs.map(({ polyline: _polyline, ...leg }) => leg),
@@ -82,6 +105,12 @@ export function createTripPlanTool(store: TripPlanStore, planning?: PlanningRout
       });
     },
   });
+}
+
+function totalSeconds(routes: PlanLegsResponse): number | null {
+  const legs = routes.days.flatMap((day) => day.legs);
+  if (routes.truncated || legs.some((leg) => leg.status !== "verified")) return null;
+  return legs.reduce((total, leg) => total + leg.durationSeconds, 0);
 }
 
 type TripPlanParams = {
