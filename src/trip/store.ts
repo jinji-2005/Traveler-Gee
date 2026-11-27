@@ -171,14 +171,16 @@ export class TripPlanStore {
     }
 
     const id = existing?.id ?? randomUUID();
+    const citycode = draft.city ?? draft.citycode ?? existing?.city ?? existing?.citycode;
     const plan: TripPlan = {
       id,
-      citycode: draft.citycode ?? existing?.citycode,
+      citycode,
       transportMode: draft.transportMode ?? existing?.transportMode,
       hotel: existing?.hotel ?? (!this.selectedId ? this.selectedHotel ?? undefined : undefined),
       title: draft.title,
       summary: draft.summary,
       budgetYuan: draft.budgetYuan,
+      city: citycode,
       days: buildDays(id, draft.days, existing),
       revision: (existing?.revision ?? 0) + 1,
       createdAt: existing?.createdAt ?? now,
@@ -220,9 +222,11 @@ export class TripPlanStore {
     if (!existing) throw new Error(`方案 ${planId} 不存在`);
     if (patch.revision !== undefined && patch.revision !== existing.revision) throw new WorkspaceConflictError();
 
+    const citycode = patch.city ?? patch.citycode ?? existing.city ?? existing.citycode;
     return {
       ...existing,
-      citycode: patch.citycode ?? existing.citycode,
+      city: citycode,
+      citycode,
       transportMode: patch.transportMode ?? existing.transportMode,
       title: patch.title ?? existing.title,
       summary: patch.summary === null ? undefined : (patch.summary ?? existing.summary),
@@ -345,6 +349,7 @@ function buildDays(
         kind: stop.kind ?? "sight",
         stayMinutes: stop.stayMinutes,
         locked: stop.locked ?? (locked.has(id) || undefined),
+        arriveBy: stop.arriveBy,
         note: stop.note,
       };
     }),

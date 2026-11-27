@@ -1,5 +1,10 @@
 import { parseLngLat } from "../amap/normalize.js";
-import type { TripPlanPatch, TripStopKind } from "../trip/types.js";
+import {
+  TRIP_TRANSPORT_MODES,
+  type TripPlanPatch,
+  type TripStopKind,
+  type TripTransportMode,
+} from "../trip/types.js";
 
 const MAX_DAYS = 7;
 const MAX_STOPS_PER_DAY = 15;
@@ -141,12 +146,21 @@ function parseDays(value: unknown): NonNullable<TripPlanPatch["days"]> {
         stayMinutes = value;
       }
 
+      let arriveBy: TripTransportMode | undefined;
+      if (stop["arriveBy"] !== undefined && stop["arriveBy"] !== null && stop["arriveBy"] !== "") {
+        const value = requiredString(stop["arriveBy"], `${prefix}.arriveBy`, 20) as TripTransportMode;
+        if (!TRIP_TRANSPORT_MODES.includes(value)) {
+          fail(`${prefix}.arriveBy 取值非法，可选 ${TRIP_TRANSPORT_MODES.join(" / ")}`);
+        }
+        arriveBy = value;
+      }
+
       const note = optionalString(stop["note"], `${prefix}.note`, 160);
       const id = optionalString(stop["id"], `${prefix}.id`, 80);
 
       const locked = stop["locked"];
       if (locked !== undefined && typeof locked !== "boolean") fail(`${prefix}.locked 必须是布尔值`);
-      return { id, time, name, location, kind, stayMinutes, note, locked };
+      return { id, time, name, location, kind, stayMinutes, arriveBy, note, locked };
     });
 
     return { label, date, stops };

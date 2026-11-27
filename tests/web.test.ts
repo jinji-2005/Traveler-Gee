@@ -55,9 +55,14 @@ test("Web 服务：健康检查、配置下发与会话生命周期", async () =
 
     const created = await fetch(`${server.base}/api/sessions`, { method: "POST" });
     assert.equal(created.status, 201);
-    const session = (await created.json()) as { sessionId: string; plans: unknown[] };
+    const session = (await created.json()) as {
+      sessionId: string;
+      plans: unknown[];
+      usage: { input: number; output: number; total: number };
+    };
     assert.ok(session.sessionId);
     assert.deepEqual(session.plans, []);
+    assert.equal(session.usage.total, 0);
 
     const unknownPlan = await fetch(
       `${server.base}/api/sessions/${session.sessionId}/plans/nope/select`,
@@ -357,7 +362,7 @@ test("Agent 的行程建议需经人工确认，支持拒绝、编辑应用和�
         operation: "update", target: "current", title: "建议方案", changeReason: "减少折返",
         days: original.days.map((day) => ({
           label: day.label,
-          stops: day.stops.map(({ id: _id, ...stop }) => ({ ...stop, location: `${stop.location.lng},${stop.location.lat}` })),
+          stops: day.stops.map(({ id: _id, ...stop }, index) => ({ ...stop, arriveBy: index ? "taxi" : undefined, location: `${stop.location.lng},${stop.location.lat}` })),
         })),
       }, undefined, undefined, {} as never);
       assert.equal((result.details as { pendingApproval: boolean }).pendingApproval, true);
@@ -380,13 +385,127 @@ test("Agent 的行程建议需经人工确认，支持拒绝、编辑应用和�
     const accepted = await stage();
     assert.equal((await decide(accepted.id, { action: "apply", patch: { title: "人工修改后" } })).status, 200);
     assert.equal(store.get(original.id)?.title, "人工修改后");
-    assert.equal(store.get(original.id)?.routes?.schedule?.status, "valid");
+    const routeResponse = await fetch(
+      `${server.base}/api/sessions/${session.id}/plans/${original.id}/legs`,
+    );
+    assert.equal(routeResponse.status, 200);
+    const routes = await routeResponse.json() as NonNullable<typeof original.routes>;
+    assert.equal(routes.schedule?.status, "valid");
+    assert.equal(routes.days[0]?.legs[0]?.segments[0]?.mode, "taxi");
     assert.equal(store.getProposal(), null);
     assert.equal((await decide(accepted.id, { action: "apply" })).status, 404);
     const stale = await stage();
     store.update(original.id, { title: "另一次手动编辑" });
     assert.equal((await decide(stale.id, { action: "apply" })).status, 409);
     assert.equal(store.get(original.id)?.title, "另一次手动编辑");
+  } finally {
+    server.close();
+  }
+});
+
+test("Web 服务：天气接口参数校验", async () => {
+  const server = await startTestServer();
+  try {
+    const created = (await (await fetch(`${server.base}/api/sessions`, { method: "POST" })).json()) as {
+      sessionId: string;
+    };
+
+    const missingPlan = await fetch(
+      `${server.base}/api/sessions/${created.sessionId}/plans/nope/weather`,
+    );
+    assert.equal(missingPlan.status, 404);
+
+    const session = server.manager.get(created.sessionId);
+    assert.ok(session, "会话应存在");
+
+    const emptyPlan = session.travel.tripStore.save({
+      title: "空方案",
+      days: [{ label: "第一天", stops: [] }],
+    });
+    const empty = await fetch(
+      `${server.base}/api/sessions/${created.sessionId}/plans/${emptyPlan.id}/weather`,
+    );
+    assert.equal(empty.status, 400);
+
+    const plan = session.travel.tripStore.save({
+      title: "天气校验方案",
+      days: [
+        {
+          label: "第一天",
+          stops: [{ time: "09:00", name: "甲地", location: { lng: 121.4, lat: 31.2 } }],
+        },
+      ],
+    });
+    // 日期格式不合法时直接拒绝，不打高德接口
+    const badDate = await fetch(
+      `${server.base}/api/sessions/${created.sessionId}/plans/${plan.id}/weather?date=2026-11-8`,
+    );
+    assert.equal(badDate.status, 400);
+  } finally {
+    server.close();
+  }
+});
+
+test("Web 服务：地点图片接口参数校验", async () => {
+  const server = await startTestServer();
+  try {
+    const created = (await (await fetch(`${server.base}/api/sessions`, { method: "POST" })).json()) as {
+      sessionId: string;
+    };
+
+    const missingName = await fetch(
+      `${server.base}/api/sessions/${created.sessionId}/stops/photo`,
+    );
+    assert.equal(missingName.status, 400);
+
+    const badLocation = await fetch(
+      `${server.base}/api/sessions/${created.sessionId}/stops/photo?name=${encodeURIComponent("外滩")}&location=abc`,
+    );
+    assert.equal(badLocation.status, 400);
+
+    const noSession = await fetch(`${server.base}/api/sessions/nope/stops/photo?name=x`);
+    assert.equal(noSession.status, 404);
+  } finally {
+    server.close();
+  }
+});
+
+test("Web 服务：新建会话不会销毁旧会话，列表接口给出概要", async () => {
+  const server = await startTestServer();
+  try {
+    const first = (await (await fetch(`${server.base}/api/sessions`, { method: "POST" })).json()) as {
+      sessionId: string;
+    };
+    const second = (await (await fetch(`${server.base}/api/sessions`, { method: "POST" })).json()) as {
+      sessionId: string;
+    };
+
+    const list = (await (await fetch(`${server.base}/api/sessions`)).json()) as {
+      sessions: Array<{
+        id: string;
+        title: string;
+        lastActive: string;
+        turns: number;
+        plans: number;
+      }>;
+    };
+    assert.equal(list.sessions.length, 2);
+    assert.deepEqual(
+      list.sessions.map((item) => item.id).sort(),
+      [first.sessionId, second.sessionId].sort(),
+    );
+    for (const item of list.sessions) {
+      assert.equal(item.title, "新会话");
+      assert.equal(item.turns, 0);
+      assert.equal(item.plans, 0);
+      assert.ok(!Number.isNaN(Date.parse(item.lastActive)));
+    }
+
+    // 切回旧会话要能读到它，这正是「新会话后回不去」的回归点
+    const resumed = await fetch(`${server.base}/api/sessions/${first.sessionId}`);
+    assert.equal(resumed.status, 200);
+    const resumedData = (await resumed.json()) as { sessionId: string };
+    assert.equal(resumedData.sessionId, first.sessionId);
   } finally {
     server.close();
   }

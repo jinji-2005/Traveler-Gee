@@ -4,7 +4,13 @@ import type { PlanningRoutes } from "../planning/route.js";
 import { defineTool } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { parseLngLat } from "../amap/normalize.js";
-import type { TripPlan, TripPlanDraft, TripStopKind } from "../trip/types.js";
+import {
+  TRIP_TRANSPORT_MODES,
+  type TripPlan,
+  type TripPlanDraft,
+  type TripStopKind,
+  type TripTransportMode,
+} from "../trip/types.js";
 import type { TripPlanStore } from "../trip/store.js";
 import { planTargetSchema, resolvePlanTarget } from "./plan-target.js";
 import { describeSchedule } from "./plan-view.js";
@@ -15,6 +21,7 @@ const MAX_STOPS_PER_DAY = 15;
 
 const STOP_KINDS: TripStopKind[] = ["start", "sight", "food", "hotel", "transport", "other"];
 const TIME_PATTERN = /^([01]?\d|2[0-3]):[0-5]\d$/;
+const CITYCODE_PATTERN = /^\d{3,4}$/;
 
 /** 保存新方案，网页已选方案的改动交由用户确认。 */
 export function createTripPlanTool(store: TripPlanStore, planning?: PlanningRoutes, requireApproval = false) {
@@ -36,6 +43,11 @@ export function createTripPlanTool(store: TripPlanStore, planning?: PlanningRout
       summary: Type.Optional(
         Type.String({ maxLength: 240, description: "一句话概括，含天数、片区、适合人群" }),
       ),
+      city: Type.Optional(
+        Type.String({
+          description: "行程主城市的 citycode（如上海 021、杭州 0571），网页地图规划地铁/公交路段时必需",
+        }),
+      ),
       days: Type.Array(
         Type.Object({
           label: Type.String({ maxLength: 20, description: "天的标签，如「第一天」或「周六」" }),
@@ -55,8 +67,17 @@ export function createTripPlanTool(store: TripPlanStore, planning?: PlanningRout
               stayMinutes: Type.Optional(
                 Type.Integer({ minimum: 1, maximum: 600, description: "建议停留分钟数" }),
               ),
+              arriveBy: Type.Optional(
+                Type.Union(
+                  TRIP_TRANSPORT_MODES.map((mode) => Type.Literal(mode)),
+                  {
+                    description:
+                      "从上一站到这一站的交通方式：walking 步行 / bicycling 骑行 / subway 地铁 / bus 公交 / taxi 打车 / driving 自驾 / railway 高铁火车。第一站省略；除第一站外都要填，网页地图据此画线并标注线路、出入口和耗时",
+                  },
+                ),
+              ),
               note: Type.Optional(
-                Type.String({ maxLength: 160, description: "到达方式、门票、提醒等一句话说明" }),
+                Type.String({ maxLength: 160, description: "门票、预约、提醒等一句话说明" }),
               ),
             }, { additionalProperties: false }),
             { description: `按时间排序的停留点，每天最多 ${MAX_STOPS_PER_DAY} 个` },
@@ -74,7 +95,7 @@ export function createTripPlanTool(store: TripPlanStore, planning?: PlanningRout
       }
       const current = params.target && resolvePlanTarget(store, params.target);
       const draft = { ...normalizeDraft(params), citycode: params.citycode, transportMode: params.transportMode };
-      if ((draft.transportMode ?? current?.transportMode) === "transit" && !(draft.citycode ?? current?.citycode)) {
+      if ((draft.transportMode ?? current?.transportMode) === "transit" && !(draft.city ?? draft.citycode ?? current?.city ?? current?.citycode)) {
         throw new Error("公交规划需要 citycode，例如上海 021");
       }
       if (current) reuseStopIds(draft, current);
@@ -113,7 +134,7 @@ export function createTripPlanTool(store: TripPlanStore, planning?: PlanningRout
       };
       const modelRoutes = routes?.days.map(({ label, legs }, index) => ({
         label,
-        legs: legs.map(({ polyline: _polyline, fromStopId, toStopId, ...leg }) => {
+        legs: legs.map(({ polyline: _polyline, segments: _segments, fromStopId, toStopId, ...leg }) => {
           const stops = plan.days[index]?.stops;
           return {
             from: stops?.find((stop) => stop.id === fromStopId)?.name,
@@ -124,7 +145,7 @@ export function createTripPlanTool(store: TripPlanStore, planning?: PlanningRout
       }));
       return jsonResult<{ planId: string } & Record<string, unknown>>(
         { ...summary, planId: plan.id, schedule: routes?.schedule, routes: routes?.days.map(({ label, legs }) => ({
-          label, legs: legs.map(({ polyline: _polyline, ...leg }) => leg),
+          label, legs: legs.map(({ polyline: _polyline, segments: _segments, ...leg }) => leg),
         })) },
         { ...summary, schedule: describeSchedule(plan, routes?.schedule), routes: modelRoutes },
       );
@@ -141,6 +162,7 @@ function totalSeconds(routes: PlanLegsResponse): number | null {
 type TripPlanParams = {
   title: string;
   summary?: string;
+  city?: string;
   days: Array<{
     label: string;
     date?: string;
@@ -151,6 +173,7 @@ type TripPlanParams = {
       location: string;
       kind?: TripStopKind;
       stayMinutes?: number;
+      arriveBy?: TripTransportMode;
       note?: string;
     }>;
   }>;
@@ -164,9 +187,15 @@ function normalizeDraft(params: TripPlanParams): TripPlanDraft {
     throw new Error(`行程最多 ${MAX_DAYS} 天，当前 ${params.days.length} 天`);
   }
 
+  const city = params.city?.trim() || undefined;
+  if (city && !CITYCODE_PATTERN.test(city)) {
+    throw new Error(`city 应为 citycode（如上海 021），不是城市名「${city}」；可用 amap_geocode 获取`);
+  }
+
   return {
     title: params.title.trim(),
     summary: params.summary?.trim(),
+    city,
     days: params.days.map((day, dayIndex) => {
       const label = day.label.trim();
       if (!label) throw new Error(`第 ${dayIndex + 1} 天缺少标签`);
@@ -197,6 +226,7 @@ function normalizeDraft(params: TripPlanParams): TripPlanDraft {
             location,
             kind: stop.kind ?? "sight",
             stayMinutes: stop.stayMinutes,
+            arriveBy: stopIndex === 0 ? undefined : stop.arriveBy,
             note: stop.note?.trim(),
           };
         }),

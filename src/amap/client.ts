@@ -77,6 +77,8 @@ export interface PlanRouteParams {
   city?: string;
   /** 公交规划必填：终点城市 citycode */
   cityd?: string;
+  /** 公交规划时不乘地铁（用户明确想坐公交时用） */
+  avoidSubway?: boolean;
 }
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
@@ -293,7 +295,8 @@ export class AmapClient {
           destination: formatLngLat(params.destination),
           city: params.city,
           cityd: params.cityd ?? params.city,
-          strategy: 0,
+          // 0 最快捷；5 不乘地铁
+          strategy: params.avoidSubway ? 5 : 0,
           extensions: "all",
         });
         return normalizeTransit(payload);

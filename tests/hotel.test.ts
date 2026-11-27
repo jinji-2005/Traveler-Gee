@@ -44,7 +44,10 @@ test("选择酒店更新已有住宿停留点，并补充当日出发交通", as
   assert.ok(updated);
   assert.equal(updated.id, plan.id);
   assert.equal(updated.days[0]?.stops[1]?.name, "新酒店");
-  const planning = new PlanningRoutes({ async planRoute({ mode, origin, destination }) {
+  const planning = new PlanningRoutes({
+    async regeocode() { return undefined; },
+    async searchAround() { return []; },
+    async searchText() { return []; }, async planRoute({ mode, origin, destination }) {
     return { mode, distanceMeters: 1000, durationSeconds: 600,
       polyline: `${origin.lng},${origin.lat};${destination.lng},${destination.lat}` };
   } }, store);

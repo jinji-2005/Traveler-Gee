@@ -198,6 +198,9 @@ test("取消路线核验时不写入方案，重试后可用标题检查且模�
   const controller = new AbortController();
   let cancel = true;
   const planning = new PlanningRoutes({
+    async regeocode() { return undefined; },
+    async searchAround() { return []; },
+    async searchText() { return []; },
     planRoute: async (query) => {
       if (cancel) controller.abort();
       return { mode: query.mode, polyline: "121.4,31.2;121.41,31.2", distanceMeters: 1000, durationSeconds: 600 };
@@ -245,4 +248,29 @@ test("需求补丁合并字段，拒绝不存在的日期及倒置区间", () =>
   const state = store.updateWorkspace({ requirements: { travelers: 3 } }, 1);
   assert.equal(state.revision, 2);
   assert.deepEqual(state.requirements, { destination: "上海", startDate: "2026-11-27", travelers: 3 });
+});
+
+test("工具保存 city 与 arriveBy；第一站的 arriveBy 被忽略，city 传城市名报错", async () => {
+  const store = new TripPlanStore();
+  const tool = createTripPlanTool(store);
+  const days = [
+    {
+      label: "第一天",
+      stops: [
+        { time: "09:00", name: "甲地", location: "121.4,31.2", arriveBy: "taxi" as const },
+        { time: "10:00", name: "乙地", location: "121.5,31.2", arriveBy: "subway" as const },
+      ],
+    },
+  ];
+
+  const result = await tool.execute("call-4", { operation: "create", title: "带交通", city: "021", days }, undefined, undefined, {} as never);
+  const plan = store.get((result.details as { planId: string }).planId);
+  assert.equal(plan?.city, "021");
+  assert.equal(plan?.days[0]?.stops[0]?.arriveBy, undefined);
+  assert.equal(plan?.days[0]?.stops[1]?.arriveBy, "subway");
+
+  await assert.rejects(
+    tool.execute("call-5", { operation: "create", title: "城市名", city: "上海", days }, undefined, undefined, {} as never),
+    /citycode/,
+  );
 });

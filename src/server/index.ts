@@ -7,10 +7,12 @@ import express, { type Express, type NextFunction, type Request, type Response }
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { loadAppConfig, type AppConfig } from "../config.js";
+import { parseLngLat } from "../amap/normalize.js";
 import { BusyError, SessionManager } from "./session-manager.js";
 import { parsePlanPatch } from "./plan-patch.js";
 
 const MAX_MESSAGE_LENGTH = 4_000;
+const WEATHER_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 
 /** Express 5 的路由参数在 strict 模式下是 string | string[] | undefined */
 function routeParam(req: Request, name: string): string | undefined {
@@ -51,6 +53,10 @@ export function createWebApp(options: { config: AppConfig; providers?: TravelPro
     });
   });
 
+  app.get("/api/sessions", (_req: Request, res: Response) => {
+    res.json({ sessions: manager.list().map((session) => session.summary()) });
+  });
+
   app.post("/api/sessions", async (_req: Request, res: Response, next: NextFunction) => {
     try {
       const session = await manager.create();
@@ -58,6 +64,7 @@ export function createWebApp(options: { config: AppConfig; providers?: TravelPro
         sessionId: session.id,
         plans: session.travel.tripStore.list(),
         selectedPlanId: session.travel.tripStore.getSelectedId(),
+        usage: session.tokenUsage(),
       });
     } catch (error) {
       next(error);
@@ -77,6 +84,7 @@ export function createWebApp(options: { config: AppConfig; providers?: TravelPro
       plans: session.travel.tripStore.list(),
       selectedPlanId: session.travel.tripStore.getSelectedId(),
       history: session.history(),
+      usage: session.tokenUsage(),
     });
   });
 
@@ -252,6 +260,41 @@ export function createWebApp(options: { config: AppConfig; providers?: TravelPro
     },
   );
 
+  /** 地图左上角卡片的天气：按方案城市与选中日期查预报，按 revision 缓存半小时 */
+  app.get(
+    "/api/sessions/:id/plans/:planId/weather",
+    async (req: Request, res: Response, next: NextFunction) => {
+      const sessionId = routeParam(req, "id");
+      const planId = routeParam(req, "planId");
+      const session = sessionId ? manager.get(sessionId) : undefined;
+      if (!session) {
+        res.status(404).json({ error: "会话不存在或已过期，请刷新页面" });
+        return;
+      }
+      const plan = planId ? session.travel.tripStore.get(planId) : undefined;
+      if (!plan) {
+        res.status(404).json({ error: "方案不存在" });
+        return;
+      }
+      if (!plan.days.some((day) => day.stops.length > 0)) {
+        res.status(400).json({ error: "方案还没有停靠点，暂时查不到天气" });
+        return;
+      }
+
+      const date = typeof req.query.date === "string" ? req.query.date.trim() : "";
+      if (date && !WEATHER_DATE_PATTERN.test(date)) {
+        res.status(400).json({ error: "date 必须是 YYYY-MM-DD" });
+        return;
+      }
+
+      try {
+        res.json(await session.planWeather(plan.id, date || undefined));
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
   /** 一键下载：行程图（每天一张 PNG）+ 行程单（Markdown/JSON）压缩包 */
   app.get(
     "/api/sessions/:id/plans/:planId/export",
@@ -307,6 +350,46 @@ export function createWebApp(options: { config: AppConfig; providers?: TravelPro
       next(error);
     }
   });
+
+  app.get(
+    "/api/sessions/:id/stops/photo",
+    async (req: Request, res: Response, next: NextFunction) => {
+      const sessionId = routeParam(req, "id");
+      const session = sessionId ? manager.get(sessionId) : undefined;
+      if (!session) {
+        res.status(404).json({ error: "会话不存在或已过期，请刷新页面" });
+        return;
+      }
+
+      const name = typeof req.query.name === "string" ? req.query.name.trim() : "";
+      if (!name || name.length > 60) {
+        res.status(400).json({ error: "缺少地点名称 name（≤60 字）" });
+        return;
+      }
+      const city = typeof req.query.city === "string" ? req.query.city.trim() : undefined;
+
+      let location: { lng: number; lat: number } | undefined;
+      if (typeof req.query.location === "string" && req.query.location) {
+        const parsed = parseLngLat(req.query.location);
+        if (!parsed) {
+          res.status(400).json({ error: "location 必须是「经度,纬度」" });
+          return;
+        }
+        location = parsed;
+      }
+
+      try {
+        const item = await session.findStopPhoto(name, city || undefined, location);
+        if (!item) {
+          res.status(404).json({ error: "高德没有找到这个地点" });
+          return;
+        }
+        res.json({ item });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
 
   app.post("/api/sessions/:id/plans/:planId/select", (req: Request, res: Response) => {
     const sessionId = routeParam(req, "id");

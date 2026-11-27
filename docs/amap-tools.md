@@ -186,10 +186,14 @@
 | `target` | `"current"` 或 `{ title: string }` | 更新必填 | 当前选中或完整标题唯一匹配的方案 |
 | `title` | string | 是 | 方案标题，≤ 60 字 |
 | `summary` | string | 否 | 一句话概括，≤ 240 字 |
+| `city` | string | 否 | 行程主城市 citycode（如上海 `021`），网页地图规划地铁/公交时使用；传城市名会报错 |
 | `days` | array | 是 | 1–7 天，每天 `{ label, date?, stops[] }` |
-| `days[].stops` | array | 是 | 每天 1–15 个，`{ time, name, location, kind?, stayMinutes?, note? }` |
+| `days[].stops` | array | 是 | 每天 1–15 个，`{ time, name, location, kind?, stayMinutes?, arriveBy?, note? }` |
 
 `kind` 取值：`start` `sight` `food` `hotel` `transport` `other`（默认 `sight`）。
+
+`arriveBy`（从上一站到本站的交通方式）取值：`walking` `bicycling` `subway` `bus` `taxi` `driving` `railway`。
+第一站传了也会被忽略；缺省时网页按直线距离推断（≤1.5 km 步行，否则有 `city` 走地铁、没有则打车），图上用虚线边框标签提示「推断」。
 
 返回：
 
@@ -296,7 +300,7 @@
 
 `trip_save_plan` 拒绝活动时间重叠或停留跨午夜的草稿。用户明确指定固定活动时可设置 `stops[].locked=true`。更新时保留固定活动的日期、时间、名称、坐标和时长，由后端匹配原活动。
 
-`trip_save_plan` 支持可选 `citycode` 和 `transportMode`。默认 1.5 公里内步行，长距离有 citycode 优先公交，否则驾车。返回结构化交通摘要，完整折线由工作区及路线 API 提供。
+`trip_save_plan` 支持可选 `citycode` 和 `transportMode`。city 和 citycode 表示同一城市编码。每站的 arriveBy 优先于方案级 transportMode。两者均省略时，1.5 公里内步行，长距离有城市编码优先地铁，否则打车。返回结构化交通摘要，完整折线由工作区及路线 API 提供。
 
 `trip_render_map` 渲染已存方案时沿用方案路段与交通方式。传 `stops` 的临时制图可用 `city` 和 `mode`。地图文件路径保存在程序侧工具详情中。
 
