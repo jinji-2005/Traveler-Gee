@@ -52,6 +52,7 @@ export type ServerEvent =
   | { type: "tool_end"; toolCallId: string; toolName: string; ok: boolean; durationMs: number }
   | { type: "plan_saved"; plan: TripPlan }
   | { type: "plan_selected"; planId: string }
+  | Extract<TripStoreEvent, { type: "workspace_updated" }>
   | { type: "done" }
   | { type: "error"; message: string };
 
@@ -108,8 +109,6 @@ export class WebSession {
   private readonly clients = new Set<Response>();
   /** 当前这一轮的事件缓存，供中途刷新页面时补发 */
   private replay: ServerEvent[] = [];
-  /** 已同步给 Agent 的方案版本，避免重复注入 */
-  private readonly lastSyncedRevision = new Map<string, number>();
   private readonly legCache = new Map<string, PlanLegsResponse>();
   private readonly legInflight = new Map<string, Promise<PlanLegsResponse>>();
   private readonly exportCache = new Map<string, PlanArchive>();
@@ -168,7 +167,7 @@ export class WebSession {
     this.replay = [];
     this.broadcast({ type: "status", busy: true });
     try {
-      await this.travel.session.prompt(text);
+      await this.travel.prompt(text);
       this.broadcast({ type: "done" });
     } catch (error) {
       this.broadcast({ type: "error", message: error instanceof Error ? error.message : String(error) });
@@ -410,35 +409,15 @@ export class WebSession {
   };
 
   private readonly handleStoreEvent = (event: TripStoreEvent): void => {
-    if (event.type === "plan_selected") {
-      this.broadcast({ type: "plan_selected", planId: event.planId });
-      return;
-    }
-    this.broadcast({ type: "plan_saved", plan: event.plan });
-    if (event.source === "user") this.syncPlanToAgent(event.plan);
-  };
-
-  /**
-   * 把用户的手动修改作为一条不显示的 custom message 挂进会话，
-   * 下一轮对话时模型就能看到最新版本；不会触发新的一轮推理。
-   */
-  private syncPlanToAgent(plan: TripPlan): void {
-    if (plan.revision <= (this.lastSyncedRevision.get(plan.id) ?? 0)) return;
-    this.lastSyncedRevision.set(plan.id, plan.revision);
-    void this.travel.session
-      .sendCustomMessage(
-        {
-          customType: "trip_plan_updated",
-          content: planSnapshot(plan),
-          display: false,
-          details: { planId: plan.id, revision: plan.revision },
-        },
-        { deliverAs: "nextTurn" },
-      )
-      .catch((error: unknown) => {
-        console.error("[web] 同步方案到 Agent 失败：", error);
+    this.broadcast(event.type === "plan_saved" ? { type: "plan_saved", plan: event.plan } : event);
+    if (event.type !== "workspace_updated") {
+      this.broadcast({
+        type: "workspace_updated",
+        revision: this.travel.tripStore.getRevision(),
+        changed: [event.type === "plan_saved" ? "plans" : "activePlanId"],
       });
-  }
+    }
+  };
 
   private broadcast(event: ServerEvent): void {
     if (this.busy) {
@@ -506,30 +485,6 @@ export class SessionManager {
 }
 
 /** 把方案压成一段紧凑文本，作为 custom message 注入 Agent 上下文 */
-function planSnapshot(plan: TripPlan): string {
-  const lines = [
-    `用户刚刚在网页上手动修改了方案《${plan.title}》（planId=${plan.id}），这是最新版本。`,
-  ];
-  if (plan.summary) lines.push(`摘要：${plan.summary}`);
-  if (plan.budgetYuan !== undefined) lines.push(`总预算：${plan.budgetYuan} 元`);
-
-  for (const day of plan.days) {
-    lines.push(`${day.label}${day.date ? `（${day.date}）` : ""}：`);
-    day.stops.forEach((stop, index) => {
-      const bits = [
-        `${index + 1}. ${stop.time} ${stop.name}`,
-        `@${stop.location.lng.toFixed(4)},${stop.location.lat.toFixed(4)}`,
-      ];
-      if (stop.stayMinutes) bits.push(`停留 ${stop.stayMinutes} 分钟`);
-      if (stop.note) bits.push(stop.note);
-      lines.push(bits.join(" · "));
-    });
-  }
-
-  lines.push("请以这份最新版为准，不要沿用旧版本；需要调整时用 trip_save_plan 覆盖同一个 planId。");
-  return lines.join("\n");
-}
-
 /** 从工具参数里挑几个可读字段，避免把整条 polyline 推到前端 */
 function summarizeToolArgs(args: unknown): string {
   if (!args || typeof args !== "object") return "";

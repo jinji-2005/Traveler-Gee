@@ -123,12 +123,7 @@ Agent、对话上下文和 `TripPlanStore`，刷新页面只重连 SSE，不会�
 存储变更推给 SSE，前端渲染时间轴、地图和多方案标签页。
 每个会话最多保留 8 套方案，进程重启即清空；持久化留到后续版本。
 
-**网页编辑与 Agent 同步**：用户编辑走 `PATCH`，先经 `server/plan-patch.ts` 校验，
-再写回存储；每次写入 `revision` 递增，事件带上 `source`（`agent` / `user`）。
-服务层只对 `source="user"` 且版本未同步的变更，把方案快照作为
-`trip_plan_updated` 自定义消息注入会话（`deliverAs: "nextTurn"`，不触发推理），
-下一轮对话模型看到的就是最新版，不需要用户重复描述。
-Agent 运行期间拒绝编辑（409），避免和模型的写入互相覆盖。
+**网页编辑与 Agent 同步**：Workspace 维护旅行需求、收藏、方案与当前选中项。每轮通过 Pi 自定义消息注入最新快照，旧对话里的方案以快照为准。Agent 运行期间拒绝行程编辑（409）。
 
 ### 5.3 Domain Skills
 

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { TripDay, TripPlan, TripPlanDraft, TripPlanPatch } from "./types.js";
+import type { TripDay, TripPlan, TripPlanDraft, TripPlanPatch, TravelWorkspace, TripRequirements, SavedPlace } from "./types.js";
 
 /** 每个会话最多保留的方案数，超出后淘汰最早创建的 */
 const MAX_PLANS_PER_SESSION = 8;
@@ -9,7 +9,15 @@ export type PlanSource = "agent" | "user";
 
 export type TripStoreEvent =
   | { type: "plan_saved"; plan: TripPlan; source: PlanSource }
-  | { type: "plan_selected"; planId: string };
+  | { type: "plan_selected"; planId: string }
+  | { type: "workspace_updated"; revision: number; changed: Array<keyof TravelWorkspace> };
+
+/** 客户端提交的旅行状态版本已过期。 */
+export class WorkspaceConflictError extends Error {
+  constructor() {
+    super("旅行状态已更新，请读取最新版本后重试");
+  }
+}
 
 /**
  * 会话级的行程方案存储。
@@ -22,6 +30,48 @@ export class TripPlanStore {
   private readonly plans = new Map<string, TripPlan>();
   private readonly listeners = new Set<(event: TripStoreEvent) => void>();
   private selectedId: string | null = null;
+  private revision = 0;
+  private requirements: TripRequirements = {};
+  private savedPlaces: SavedPlace[] = [];
+
+  /** 返回快照的当前版本。 */
+  getRevision(): number {
+    return this.revision;
+  }
+
+  /** 读取隔离的快照，以免调用方绕过版本检查修改状态。 */
+  snapshot(): TravelWorkspace {
+    return structuredClone({
+      revision: this.revision,
+      requirements: this.requirements,
+      plans: this.list(),
+      activePlanId: this.selectedId,
+      savedPlaces: this.savedPlaces,
+    });
+  }
+
+  /** 更新需求与收藏，未提供的状态保留。 */
+  updateWorkspace(patch: { requirements?: TripRequirements; savedPlaces?: SavedPlace[] },
+    expectedRevision: number,
+  ): TravelWorkspace {
+    if (expectedRevision !== this.revision) throw new WorkspaceConflictError();
+    const changed: Array<keyof TravelWorkspace> = [];
+    if (patch.requirements) {
+      this.requirements = structuredClone({ ...this.requirements, ...patch.requirements });
+      changed.push("requirements");
+    }
+    if (patch.savedPlaces) {
+      this.savedPlaces = structuredClone(patch.savedPlaces);
+      changed.push("savedPlaces");
+    }
+    if (changed.length) this.touch(changed);
+    return this.snapshot();
+  }
+
+  private touch(changed: Array<keyof TravelWorkspace>): void {
+    this.revision += 1;
+    this.emit({ type: "workspace_updated", revision: this.revision, changed });
+  }
 
   /** 订阅方案变更，返回取消订阅函数 */
   subscribe(listener: (event: TripStoreEvent) => void): () => void {
@@ -69,11 +119,11 @@ export class TripPlanStore {
 
     this.plans.set(id, plan);
     this.evictOverflow();
+    const select = this.selectedId === null || !this.plans.has(this.selectedId);
+    if (select) this.selectedId = id;
+    this.revision += 1;
     this.emit({ type: "plan_saved", plan, source });
-
-    if (!existing && this.selectedId === null) {
-      this.select(id);
-    }
+    if (select) this.emit({ type: "plan_selected", planId: id });
     return plan;
   }
 
@@ -98,6 +148,7 @@ export class TripPlanStore {
     };
 
     this.plans.set(planId, plan);
+    this.revision += 1;
     this.emit({ type: "plan_saved", plan, source });
     return plan;
   }
@@ -107,6 +158,7 @@ export class TripPlanStore {
     if (!this.plans.has(planId)) return false;
     if (this.selectedId === planId) return true;
     this.selectedId = planId;
+    this.revision += 1;
     this.emit({ type: "plan_selected", planId });
     return true;
   }
@@ -114,6 +166,9 @@ export class TripPlanStore {
   clear(): void {
     this.plans.clear();
     this.selectedId = null;
+    this.requirements = {};
+    this.savedPlaces = [];
+    this.touch(["plans", "activePlanId", "requirements", "savedPlaces"]);
   }
 
   private evictOverflow(): void {

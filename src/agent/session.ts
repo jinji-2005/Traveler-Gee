@@ -1,3 +1,4 @@
+import { buildTravelContext } from "./context.js";
 import {
   createAgentSession,
   DefaultResourceLoader,
@@ -31,6 +32,7 @@ export interface TravelSession {
   amap: TravelProviders;
   tools: ToolDefinition[];
   tripStore: TripPlanStore;
+  prompt(text: string): Promise<void>;
   dispose(): void;
 }
 
@@ -96,6 +98,14 @@ export async function createTravelSession(
     amap,
     tools,
     tripStore,
+    async prompt(text) {
+      await session.sendCustomMessage({
+        customType: "travel_workspace",
+        display: false,
+        content: buildTravelContext(tripStore.snapshot()),
+      }, { deliverAs: "nextTurn" });
+      await session.prompt(text);
+    },
     dispose: () => session.dispose(),
   };
 }
