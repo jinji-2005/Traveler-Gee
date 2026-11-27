@@ -73,6 +73,7 @@ export function createTripPlanTool(store: TripPlanStore, planning?: PlanningRout
           legs: day.legs.map(({ polyline: _polyline, ...leg }) => leg),
         })),
         routesTruncated: routes?.truncated,
+        schedule: routes?.schedule,
         planId: plan.id,
         title: plan.title,
         dayCount: plan.days.length,

@@ -1,5 +1,6 @@
+import type { PlanLegsResponse } from "../trip/routes.js";
 import type { TripDay, TripPlan } from "../trip/types.js";
-import { minutesFromTime } from "./schedule.js";
+import { earliestArrivals, minutesFromTime } from "./schedule.js";
 
 /** 验证时间重叠和跨午夜，保留同日零停留的并列时间。 */
 export function assertDayTimes(days: TripDay[]): void {
@@ -27,4 +28,37 @@ export function assertLockedStops(days: TripDay[], existing?: TripPlan): void {
       }
     }
   }
+}
+
+/** 检查相邻交通是否有足够的到达间隔，并给出可计算的最早安排。 */
+export function assessSchedule(plan: TripPlan, routes: PlanLegsResponse) {
+  const issues: Array<{
+    type: "insufficient_travel_time" | "unknown_route";
+    dayIndex: number;
+    stopId: string;
+    message: string;
+  }> = [];
+  const days = plan.days.map((day, dayIndex) => {
+    const legs = new Map((routes.days[dayIndex]?.legs ?? []).map((leg) => [leg.fromStopId, leg]));
+    const findDuration = (from: string, to: string) => {
+      const leg = legs.get(from);
+      return leg?.toStopId === to && leg.status === "verified" ? leg.durationSeconds : undefined;
+    };
+    for (const [index, from] of day.stops.entries()) {
+      const to = day.stops[index + 1];
+      if (!to) continue;
+      const seconds = findDuration(from.id, to.id);
+      const available = minutesFromTime(to.time) - minutesFromTime(from.time) - (from.stayMinutes ?? 0);
+      if (seconds === undefined) {
+        issues.push({ type: "unknown_route", dayIndex, stopId: to.id,
+          message: `「${from.name}」到「${to.name}」的交通时间待确认` });
+      } else if (available < Math.ceil(seconds / 60)) {
+        issues.push({ type: "insufficient_travel_time", dayIndex, stopId: to.id,
+          message: `「${from.name}」到「${to.name}」需 ${Math.ceil(seconds / 60)} 分钟，只预留 ${available} 分钟` });
+      }
+    }
+    return { label: day.label, arrivals: earliestArrivals(day, findDuration) };
+  });
+  const conflict = issues.some((issue) => issue.type === "insufficient_travel_time");
+  return { status: conflict ? "conflict" : issues.length ? "incomplete" : "valid", issues, days };
 }

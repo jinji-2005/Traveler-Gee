@@ -10,3 +10,5 @@
 ## 相邻路线
 
 `GET /api/sessions/:id/plans/:planId/legs` 返回 `{planId,revision,days:[{label,date?,legs}],truncated}`。计算结果存入该方案的 `routes`，适用于同一方案版本。每段有停留点 ID、方式、距离（米）、耗时（秒）、GCJ-02 折线、状态及可用的费用（元）。`unknown`、空折线和 `error` 表示无可用结果，零耗时是旧接口兼容值。最多计算 24 段，超出时 `truncated=true`。
+
+路线响应的 `schedule` 包含 `status`（`valid`、`conflict`、`incomplete`）、`issues[{type,dayIndex,stopId,message}]` 与 `days[].arrivals[{stopId,earliestMinute}]`。日内分钟从 00:00 起算，未知为 `null`。存在交通冲突时，方案仍可编辑并标为 `conflict`。

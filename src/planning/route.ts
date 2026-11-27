@@ -1,3 +1,4 @@
+import { assessSchedule } from "./validate.js";
 import type { RouteProvider } from "../providers/types.js";
 import type { PlanDayLegs, PlanLeg, PlanLegsResponse } from "../trip/routes.js";
 import type { TripPlanStore } from "../trip/store.js";
@@ -99,6 +100,7 @@ export class PlanningRoutes {
     }
 
     const response: PlanLegsResponse = { planId: plan.id, revision: plan.revision, days, truncated };
+    response.schedule = assessSchedule(plan, response);
     this.store.setRoutes(response);
     return response;
   }
