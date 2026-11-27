@@ -89,9 +89,11 @@ button {
   place-items: center;
 }
 
-.brand-mark svg {
-  width: 22px;
-  height: 22px;
+.brand-mark img {
+  width: 26px;
+  height: 26px;
+  display: block;
+  border-radius: 50%;
 }
 
 .brand-text h1 {
