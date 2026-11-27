@@ -28,6 +28,14 @@ const els = {
   proposal: document.getElementById("plan-proposal"),
   planCount: document.getElementById("plan-count"),
   toast: document.getElementById("toast"),
+  photoLightbox: document.getElementById("photo-lightbox"),
+  photoLightboxImg: document.getElementById("photo-lightbox-img"),
+  photoLightboxName: document.getElementById("photo-lightbox-name"),
+  photoLightboxNote: document.getElementById("photo-lightbox-note"),
+  photoLightboxCount: document.getElementById("photo-lightbox-count"),
+  photoLightboxPrev: document.getElementById("photo-lightbox-prev"),
+  photoLightboxNext: document.getElementById("photo-lightbox-next"),
+  photoLightboxClose: document.getElementById("photo-lightbox-close"),
 };
 
 const state = {
@@ -77,6 +85,9 @@ const state = {
   labelFrame: null,
   photoCache: new Map(),
   photoStopId: null,
+  /** 当前卡片的图片集合与选中下标，供缩略图/大图复用 */
+  photoItem: null,
+  photoIndex: 0,
   weatherCache: new Map(),
   weatherLoading: new Set(),
 };
@@ -617,6 +628,20 @@ function bindEvents() {
     if (!event.target.closest(".session-nav")) closeSessionMenu();
   });
   document.addEventListener("keydown", (event) => {
+    if (!els.photoLightbox?.hidden) {
+      if (event.key === "Escape") {
+        closePhotoLightbox();
+        return;
+      }
+      if (event.key === "ArrowLeft") {
+        stepPlacePhoto(-1);
+        return;
+      }
+      if (event.key === "ArrowRight") {
+        stepPlacePhoto(1);
+        return;
+      }
+    }
     if (event.key === "Escape") closeSessionMenu();
   });
 
@@ -656,6 +681,16 @@ function bindEvents() {
     if (event.target.closest("input, label, button, textarea")) return;
     const stop = event.target.closest(".stop");
     if (stop) focusStop(stop.dataset.stopId);
+  });
+
+  els.photoLightboxClose?.addEventListener("click", closePhotoLightbox);
+  els.photoLightbox?.addEventListener("click", (event) => {
+    if (event.target === els.photoLightbox) closePhotoLightbox();
+  });
+  els.photoLightboxPrev?.addEventListener("click", () => stepPlacePhoto(-1));
+  els.photoLightboxNext?.addEventListener("click", () => stepPlacePhoto(1));
+  els.photoLightboxImg?.addEventListener("error", () => {
+    if (els.photoLightboxNote) els.photoLightboxNote.textContent = "图片加载失败，可能已被高德下架";
   });
 }
 
@@ -1714,7 +1749,7 @@ function selectStop(stopId) {
   }
 }
 
-/** 点选地点后在地图角落展示高德返回的地点图片 */
+/** 点选地点后在地图角落展示高德返回的地点图片（支持多图、缩略图与大图预览） */
 async function showStopPhoto(stop) {
   state.photoStopId = stop.id;
   const cached = state.photoCache.get(stop.id);
@@ -1738,6 +1773,9 @@ async function showStopPhoto(stop) {
 
 function closeStopPhoto() {
   state.photoStopId = null;
+  state.photoItem = null;
+  state.photoIndex = 0;
+  closePhotoLightbox();
   document.getElementById("stop-photo")?.remove();
 }
 
@@ -1745,6 +1783,7 @@ function renderPhotoCard(stop, item) {
   const host = document.querySelector(".map-card");
   if (!host) return;
   document.getElementById("stop-photo")?.remove();
+  closePhotoLightbox();
 
   const card = el("div", "stop-photo");
   card.id = "stop-photo";
@@ -1758,30 +1797,134 @@ function renderPhotoCard(stop, item) {
   head.append(close);
   card.append(head);
 
+  const photos = Array.isArray(item?.photos) ? item.photos : [];
   if (item === undefined) {
     card.append(el("div", "stop-photo-loading", "正在查找地点图片…"));
-  } else if (item?.photoUrl) {
+  } else if (photos.length > 0) {
+    state.photoItem = item;
+    state.photoIndex = 0;
+
     const img = document.createElement("img");
-    img.src = item.photoUrl;
+    img.className = "stop-photo-main";
+    img.src = photos[0];
     img.alt = item.name;
     img.loading = "lazy";
     img.referrerPolicy = "no-referrer";
+    img.title = "点击查看大图";
+    img.addEventListener("click", openPhotoLightbox);
     img.addEventListener("error", () => {
       img.remove();
       card.append(el("div", "stop-photo-empty", "图片加载失败"));
     });
     card.append(img);
 
+    if (photos.length > 1) card.append(renderPhotoThumbs(item));
+
     const body = el("div", "stop-photo-body");
     if (item.address) body.append(el("p", null, item.address));
-    body.append(el("p", "stop-photo-credit", "图片来自高德地图"));
+    body.append(
+      el(
+        "p",
+        "stop-photo-credit",
+        `图片来自高德地图（${photos.length} 张）· 点击图片看大图`,
+      ),
+    );
     card.append(body);
   } else {
+    state.photoItem = null;
+    state.photoIndex = 0;
     card.append(el("div", "stop-photo-empty", "高德暂无该地点图片"));
     if (item?.address) card.append(el("div", "stop-photo-body", item.address));
   }
 
   host.append(card);
+  // 卡片进入 DOM 后才能按选择器更新主图/缩略图激活态
+  if (photos.length > 0) applyStopPhoto();
+}
+
+/** 多图时在卡片底部生成缩略图，点击切换主图 */
+function renderPhotoThumbs(item) {
+  const wrap = el("div", "stop-photo-thumbs");
+  item.photos.forEach((url, index) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = `stop-photo-thumb${index === 0 ? " is-active" : ""}`;
+    button.setAttribute("aria-label", `查看第 ${index + 1} 张图片`);
+    const thumb = document.createElement("img");
+    thumb.src = url;
+    thumb.alt = "";
+    thumb.loading = "lazy";
+    thumb.referrerPolicy = "no-referrer";
+    button.append(thumb);
+    button.addEventListener("click", () => selectStopPhoto(index));
+    wrap.append(button);
+  });
+  return wrap;
+}
+
+function applyStopPhoto() {
+  const item = state.photoItem;
+  const url = item?.photos?.[state.photoIndex];
+  if (!item || !url) return;
+  const img = document.querySelector("#stop-photo .stop-photo-main");
+  if (img) {
+    img.src = url;
+    img.alt = `${item.name} 的图片`;
+  }
+  document.querySelectorAll("#stop-photo .stop-photo-thumb").forEach((thumb, index) => {
+    thumb.classList.toggle("is-active", index === state.photoIndex);
+  });
+}
+
+function selectStopPhoto(index) {
+  if (!state.photoItem?.photos?.[index]) return;
+  state.photoIndex = index;
+  applyStopPhoto();
+  if (!els.photoLightbox.hidden) applyLightboxPhoto();
+}
+
+/** 点卡片主图打开全屏大图；支持 × / Esc / 点遮罩 / 左右按钮与方向键 */
+function openPhotoLightbox() {
+  if (!state.photoItem?.photos?.length) return;
+  els.photoLightbox.hidden = false;
+  document.body.classList.add("lightbox-open");
+  applyLightboxPhoto();
+  els.photoLightboxClose.focus();
+}
+
+function applyLightboxPhoto() {
+  const item = state.photoItem;
+  const photos = item?.photos ?? [];
+  const url = photos[state.photoIndex];
+  if (!item || !url) return;
+  els.photoLightboxImg.src = url;
+  els.photoLightboxImg.alt = `${item.name} 大图`;
+  els.photoLightboxName.textContent = item.name;
+  els.photoLightboxNote.textContent = item.address ?? "";
+  const multiple = photos.length > 1;
+  els.photoLightboxPrev.hidden = !multiple;
+  els.photoLightboxNext.hidden = !multiple;
+  els.photoLightboxCount.textContent = multiple
+    ? `${state.photoIndex + 1} / ${photos.length}`
+    : "";
+}
+
+function stepPlacePhoto(delta) {
+  const photos = state.photoItem?.photos ?? [];
+  if (photos.length < 2) return;
+  state.photoIndex = (state.photoIndex + delta + photos.length) % photos.length;
+  applyStopPhoto();
+  applyLightboxPhoto();
+}
+
+function closePhotoLightbox() {
+  if (!els.photoLightbox || els.photoLightbox.hidden) return;
+  els.photoLightbox.hidden = true;
+  els.photoLightboxImg.removeAttribute("src");
+  els.photoLightboxPrev.hidden = true;
+  els.photoLightboxNext.hidden = true;
+  els.photoLightboxCount.textContent = "";
+  document.body.classList.remove("lightbox-open");
 }
 
 function focusStop(stopId) {

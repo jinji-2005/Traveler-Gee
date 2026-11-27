@@ -16,6 +16,7 @@
 | POST `/api/sessions/:id/messages/abort` | `{turnId}` | 当前回合返回 202 `{accepted:true}`；已结束或其他回合返回 200 `{accepted:false}` |
 | GET `/api/sessions/:id/events` | 无 | `text/event-stream` |
 | GET `/api/sessions/:id/places` | `q` 必填，最多 50 字符；`city` 可选 | `{items:[{name,address,location:{lng,lat}}]}`，最多 6 项 |
+| GET `/api/sessions/:id/stops/photo` | `name` 必填，最多 60 字符；`location` 为 `"经度,纬度"`；`city` 可选 | `{item:{name,address,photos}}`，`photos` 最多 8 张且仅来自高德图片域名；找不到地点返回 404 |
 
 ## 工作区和行程
 

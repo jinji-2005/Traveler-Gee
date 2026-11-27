@@ -124,9 +124,14 @@ export function normalizePois(raw: unknown): PoiSummary[] {
     if (!location || !id || !name) return [];
 
     const bizExt = asObject(record["biz_ext"]);
-    const firstPhoto = asArray(record["photos"])
-      .map(asObject)
-      .find((photo) => asText(photo["url"]) !== undefined);
+    const photoUrls = [
+      ...new Set(
+        asArray(record["photos"]).flatMap((photo) => {
+          const url = asText(asObject(photo)["url"]);
+          return url ? [url] : [];
+        }),
+      ),
+    ];
 
     return [
       {
@@ -143,7 +148,8 @@ export function normalizePois(raw: unknown): PoiSummary[] {
         rating: asNumber(bizExt["rating"]),
         costYuan: asNumber(bizExt["cost"]),
         openTime: asText(bizExt["open_time"]) ?? asText(record["open_time"]),
-        photoUrl: firstPhoto ? asText(firstPhoto["url"]) : undefined,
+        photoUrl: photoUrls[0],
+        photoUrls: photoUrls.length > 0 ? photoUrls : undefined,
         tag: asText(record["tag"]) ?? asText(record["keytag"]),
       },
     ];

@@ -11,6 +11,7 @@ import type { PlanLegsResponse } from "../trip/routes.js";
 export type { LegSegment, PlanDayLegs, PlanLeg, PlanLegsResponse } from "../trip/routes.js";
 import { planDayWeather, type PlanDayWeather } from "../trip/weather.js";
 import { buildPlanArchive, type PlanArchive } from "./export-plan.js";
+import { pickPlacePhotos } from "./place-photo.js";
 
 /** 最多同时保留几个会话；闲置多久回收（会话列表里能回看的窗口） */
 const MAX_SESSIONS = 8;
@@ -232,44 +233,34 @@ export class WebSession {
   }
 
   /**
-   * 点选地点时现查照片：先按坐标周边搜，再退回全国关键字搜；
-   * 首选 POI 没有图片时再拉一次详情。找不到地点返回 null。
+   * 点选地点时现查照片：周边搜索 + 关键词搜索合并候选，按「封面图 → 同名 → 距离」挑主 POI，
+   * 返回最多 8 张图（主 POI 不足 3 张时从同名 POI 补图）。找不到地点返回 null。
    */
   async findStopPhoto(
     name: string,
     city: string | undefined,
     location: { lng: number; lat: number } | undefined,
-  ): Promise<{ name: string; address: string; photoUrl?: string } | null> {
-    const pickBest = <T extends { name: string }>(pois: T[]): T | undefined => {
-      const target = name.trim();
-      return (
-        pois.find((poi) => poi.name === target) ??
-        pois.find((poi) => poi.name.includes(target) || target.includes(poi.name)) ??
-        pois[0]
+  ): Promise<{ name: string; address: string; photos: string[] } | null> {
+    const queries = [this.travel.amap.searchText({ keywords: name, city, limit: 10 })];
+    if (location) {
+      queries.push(
+        this.travel.amap.searchAround({
+          location,
+          keywords: name,
+          radiusMeters: 1200,
+          limit: 10,
+        }),
       );
-    };
-
-    let poi = location
-      ? pickBest(
-          await this.travel.amap.searchAround({
-            location,
-            keywords: name,
-            radiusMeters: 800,
-            limit: 8,
-          }),
-        )
-      : undefined;
-    if (!poi) {
-      poi = pickBest(await this.travel.amap.searchText({ keywords: name, city, limit: 8 }));
-    }
-    if (!poi) return null;
-
-    if (!poi.photoUrl) {
-      const detail = await this.travel.amap.poiDetail(poi.id);
-      if (detail?.photoUrl) poi = detail;
     }
 
-    return { name: poi.name, address: poi.address ?? "", photoUrl: poi.photoUrl };
+    const results = await Promise.allSettled(queries);
+    const pois = results.flatMap((result) => (result.status === "fulfilled" ? result.value : []));
+    const failure = results.find((result) => result.status === "rejected");
+    if (pois.length === 0 && failure?.status === "rejected") throw failure.reason;
+
+    const place = pickPlacePhotos(pois, location ?? undefined, { preferredName: name });
+    if (!place) return null;
+    return { name: place.name, address: place.address ?? "", photos: place.photos };
   }
 
   /** 从 Pi 会话里抽取纯文本对话，供页面刷新后恢复上下文 */

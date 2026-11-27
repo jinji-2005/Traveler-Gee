@@ -35,6 +35,28 @@ test("高德返回的空数组字段被当作缺失", () => {
   assert.equal(pois[0]?.costYuan, 88);
 });
 
+test("POI 的全部图片按顺序保留并去重，photoUrl 是第一张", () => {
+  const pois = normalizePois({
+    pois: [
+      {
+        id: "B002",
+        name: "外滩",
+        location: "121.49,31.239",
+        photos: [
+          { url: "https://store.is.autonavi.com/a" },
+          { url: "https://aos-comment.amap.com/b" },
+          { url: "https://store.is.autonavi.com/a" },
+        ],
+      },
+    ],
+  });
+  assert.deepEqual(pois[0]?.photoUrls, [
+    "https://store.is.autonavi.com/a",
+    "https://aos-comment.amap.com/b",
+  ]);
+  assert.equal(pois[0]?.photoUrl, "https://store.is.autonavi.com/a");
+});
+
 test("天气归一化同时支持预报与实况", () => {
   const report = normalizeWeather({
     forecasts: [
