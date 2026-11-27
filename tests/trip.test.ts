@@ -168,3 +168,13 @@ test("活动时间重叠和改动固定活动均不写入方案", () => {
   assert.throws(() => store.update(plan.id, { days: [] }), /固定活动/);
   assert.equal(store.get(plan.id)?.revision, 1);
 });
+
+test("需求补丁合并字段，拒绝不存在的日期及倒置区间", () => {
+  const store = new TripPlanStore();
+  store.updateWorkspace({ requirements: { destination: "上海", startDate: "2026-11-27" } }, 0);
+  assert.throws(() => store.updateWorkspace({ requirements: { endDate: "2026-11-31" } }, 1), /日期无效/);
+  assert.throws(() => store.updateWorkspace({ requirements: { endDate: "2026-11-01" } }, 1), /结束日期/);
+  const state = store.updateWorkspace({ requirements: { travelers: 3 } }, 1);
+  assert.equal(state.revision, 2);
+  assert.deepEqual(state.requirements, { destination: "上海", startDate: "2026-11-27", travelers: 3 });
+});

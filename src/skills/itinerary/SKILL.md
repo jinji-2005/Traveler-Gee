@@ -11,3 +11,5 @@
 
 - 检查 trip_save_plan 返回的 schedule；存在交通时间冲突时调整时间并用原 planId 保存。unknown_route 表示待查，不能承诺可达。
 - 可用 trip_inspect_plan 查看顺序建议，结合用户偏好与固定活动决定是否采用。调整后需重新核验交通与时间。
+
+- 用户提供了新需求或变更时调用 trip_record_requirements，只保存用户明确给出的字段。读取工作区避免重复追问。

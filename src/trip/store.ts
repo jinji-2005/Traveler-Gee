@@ -104,7 +104,18 @@ export class TripPlanStore {
     if (expectedRevision !== this.revision) throw new WorkspaceConflictError();
     const changed: Array<keyof TravelWorkspace> = [];
     if (patch.requirements) {
-      this.requirements = structuredClone({ ...this.requirements, ...patch.requirements });
+      const next = { ...this.requirements, ...patch.requirements };
+      for (const date of [next.startDate, next.endDate]) {
+        if (date === undefined) continue;
+        const parsed = new Date(date + "T00:00:00Z");
+        if (Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== date) {
+          throw new Error("旅行日期无效，请使用有效的 YYYY-MM-DD");
+        }
+      }
+      if (next.startDate && next.endDate && next.startDate > next.endDate) {
+        throw new Error("旅行结束日期应晚于或等于开始日期");
+      }
+      this.requirements = structuredClone(next);
       changed.push("requirements");
     }
     if (patch.savedPlaces) {
