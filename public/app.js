@@ -1240,9 +1240,9 @@ function renderPlanHead(plan, view, editing, conflictCount) {
       view.summary = summary.value.trim() || undefined;
     });
     left.append(summary);
-  } else {
-    left.append(el("h4", "plan-title", view.title));
-    if (view.summary) left.append(el("p", "plan-summary", view.summary));
+  } else if (view.summary) {
+    // 标题已由上方吸顶的方案标签承担，这里不再重复一遍
+    left.append(el("p", "plan-summary", view.summary));
   }
 
   const meta = el("div", "plan-meta");

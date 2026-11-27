@@ -1236,14 +1236,6 @@ button {
   margin-bottom: 12px;
 }
 
-.plan-title {
-  font-family: var(--serif);
-  font-size: 19px;
-  font-weight: 600;
-  margin: 0 0 3px;
-  letter-spacing: 0.02em;
-}
-
 .plan-summary {
   margin: 0;
   font-size: 12.5px;

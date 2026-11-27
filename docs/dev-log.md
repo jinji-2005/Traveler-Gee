@@ -1041,3 +1041,12 @@ CLI 只能看文本，答辩演示需要地图、时间轴和多方案对比。�
 - 变更：新增 `public/brand/`（`icon.svg`、`icon-small.svg`、`icon-32/192/512.png`、`apple-touch-icon.png`）与 `public/favicon.ico`；`public/index.html` 改为引用这些文件并补 `theme-color`，顶部品牌标识改用图片；`public/style.css` 的 `.brand-mark` 选择器从 `svg` 改为 `img`。
 - 验证：`npm run typecheck` 通过，`npm test` 73/73；`index.html` 的引用与文件一一对应，与最新 main 模拟合并无冲突。未做浏览器截图。
 - 待办：`icon-32.png`、`icon-192.png`、`icon-512.png` 目前未被引用，做 web manifest 时再接。
+
+## 2026-11-28 方案面板去掉重复标题
+
+- 背景：方案标题在吸顶的方案标签里已经显示过一次，面板头部又用 19px 标题重复一遍，白占两行高度。
+- 变更：`public/app.js` 只读态不再渲染 `h4.plan-title`，标题统一由顶部标签承担（标签 `title` 属性保留完整标题，
+  窄屏被省略号截断时悬停可看）；`public/style.css` 删掉随之失效的 `.plan-title` 规则。摘要、天数/地点/预算胶囊
+  与右侧按钮位置不变。
+- 验证：`npm run typecheck` 通过，`npm test` 73/73；用本地假会话（不连服务端、不调高德）在 Chrome 里渲染
+  「有摘要」「无摘要」两种方案头，均只剩标签一处标题（`.plan-title` 节点 0 个），无 console / page 错误。
