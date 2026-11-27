@@ -546,6 +546,10 @@ button {
   transition: transform 0.15s ease, background 0.15s ease, opacity 0.15s ease;
 }
 
+.send-btn[hidden] {
+  display: none;
+}
+
 .send-btn:hover:not(:disabled) {
   background: var(--accent-deep);
   transform: scale(1.05);
@@ -729,7 +733,7 @@ button {
   border-radius: var(--radius);
   padding: 14px;
   box-shadow: var(--shadow);
-  flex: 1;
+  flex: 1 0 auto;
   min-height: 220px;
 }
 
@@ -1583,3 +1587,15 @@ button {
   opacity: 0.55;
   cursor: default;
 }
+
+/* 建议单独展示，保留当前方案和地图作为对照。 */
+.plan-proposal {
+  margin: 0 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 14px;
+  font-size: 13px;
+}
+
+.plan-proposal p { margin: 6px 0; }
+.plan-proposal .plan-head-right { margin-top: 10px; justify-content: flex-start; }

@@ -37,6 +37,7 @@ export interface TripPlan {
   budgetYuan?: number;
   days: TripDay[];
   routes?: PlanLegsResponse;
+  hotel?: HotelCandidate;
   citycode?: string;
   transportMode?: RouteMode;
   /** 每次写入递增，用于判断网页上的修改是否已同步给 Agent */
@@ -71,6 +72,9 @@ export interface TripPlanDraft {
 
 /** 网页编辑时提交的部分更新；缺省字段保持不变，null 表示清空 */
 export interface TripPlanPatch {
+  citycode?: string;
+  transportMode?: RouteMode;
+  revision?: number;
   title?: string;
   summary?: string | null;
   budgetYuan?: number | null;
@@ -104,5 +108,30 @@ export interface TravelWorkspace {
   requirements: TripRequirements;
   plans: TripPlan[];
   activePlanId: string | null;
+  planProposal: PlanProposal | null;
   savedPlaces: SavedPlace[];
+  hotelCandidates: HotelCandidate[];
+  selectedHotel: HotelCandidate | null;
+}
+
+/** 高德住宿 POI 及基于样本地点的交通比较。 */
+export interface HotelCandidate extends SavedPlace {
+  district: string | null;
+  address: string | null;
+  rating: number | null;
+  nearestMetro: { name: string; distanceMeters: number } | null;
+  commutes: Array<{ destination: string; mode: RouteMode; durationSeconds: number | null }>;
+  price: null;
+  availability: "unknown";
+}
+
+/** 待用户确认的当前方案调整及路线对比。 */
+export interface PlanProposal {
+  id: string;
+  baseRevision: number;
+  plan: TripPlan;
+  reason?: string;
+  beforeSeconds: number | null;
+  afterSeconds: number | null;
+  scheduleStatus: string;
 }

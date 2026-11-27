@@ -40,7 +40,7 @@ export function createStaticMapTool(deps: StaticMapToolDeps) {
         }),
       ),
     }),
-    async execute(_toolCallId, params) {
+    async execute(_toolCallId, params, signal) {
       const markers = (params.markers ?? []).slice(0, 10).map((marker, index) => {
         const location = parseLngLat(marker.location);
         if (!location) {
@@ -77,6 +77,7 @@ export function createStaticMapTool(deps: StaticMapToolDeps) {
 
       await mkdir(deps.dataDir, { recursive: true });
       const absolutePath = join(deps.dataDir, `map-${Date.now()}.png`);
+      signal?.throwIfAborted();
       await writeFile(absolutePath, buffer);
 
       return jsonResult({

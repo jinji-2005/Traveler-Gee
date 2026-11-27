@@ -15,7 +15,10 @@ const EXPECTED_TOOLS = [
   "amap_search_poi",
   "amap_static_map",
   "amap_weather",
+  "hotel_search",
+  "hotel_select",
   "trip_inspect_plan",
+  "trip_record_requirements",
   "trip_render_map",
   "trip_save_plan",
 ];
@@ -49,9 +52,9 @@ test("会话装配出完整的工具集", async () => {
     let context = "";
     travel.session.sendCustomMessage = async (message) => { context = String(message.content); };
     travel.session.prompt = async () => {
-      assert.ok(context.includes(first.id));
-      assert.ok(context.includes('"activePlanId":"' + second.id + '"'));
-      assert.ok(context.includes("乙已编辑"));
+      assert.ok(!context.includes(first.id) && !context.includes(second.id));
+      assert.match(context, /"title":"甲","selected":false/);
+      assert.match(context, /"title":"乙已编辑","selected":true/);
     };
     await travel.prompt("调整当前方案");
   } finally {

@@ -1,16 +1,92 @@
-# 行迹 Web API
+# 行迹 HTTP 与 SSE 接口
 
-## 旅行工作区
+## 会话
 
-- `GET /api/sessions/:id/workspace` 返回 `{revision, requirements, savedPlaces, plans, activePlanId}`。
-- `PATCH /api/sessions/:id/workspace` 接收 `{revision, requirements?, savedPlaces?}`，返回更新后快照。需求按字段覆盖，收藏数组整体替换。可写需求字段见 `TripRequirements`，日期形如 `YYYY-MM-DD`。收藏项为 `{id,name,location:{lng,lat}}`，最多 30 条，坐标为 GCJ-02。
-- 参数错误返回 400，会话不存在返回 404，当前轮忙或快照版本过期返回 409。错误体统一为 `{error: string}`。
-- 现有 SSE 增加 `{type:"workspace_updated", revision, changed}`，收到后可重新读取快照。方案保存与选中事件仍保留。
+下表的 `:id` 为 `sessionId`。请求体使用 JSON，请发送 `Content-Type: application/json`。坐标为 GCJ-02，距离用米，路段耗时用秒，停留用分钟，金额用人民币元。
 
-## 相邻路线
+| 方法与路径 | 请求 | 成功响应 |
+| --- | --- | --- |
+| GET `/api/health` | 无 | `{ok,uptimeSeconds}` |
+| GET `/api/config` | 无 | `{hasMap,amapJsKey,amapJsSecurityCode,model,dataPrefix}`；浏览器地图配置可为空 |
+| POST `/api/sessions` | 无 | 201 `{sessionId,plans,selectedPlanId}` |
+| GET `/api/sessions/:id` | 无 | `{sessionId,busy,plans,selectedPlanId,history}`，历史项为 `{role,text}` |
+| DELETE `/api/sessions/:id` | 无 | `{ok:true}`，结束会话并关闭 SSE 连接 |
+| POST `/api/sessions/:id/messages` | `{text}`，去掉首尾空白后 1–4000 字符 | 202 `{accepted:true,turnId}`，订阅 SSE 获取回复 |
+| POST `/api/sessions/:id/messages/abort` | `{turnId}` | 当前回合返回 202 `{accepted:true}`；已结束或其他回合返回 200 `{accepted:false}` |
+| GET `/api/sessions/:id/events` | 无 | `text/event-stream` |
+| GET `/api/sessions/:id/places` | `q` 必填，最多 50 字符；`city` 可选 | `{items:[{name,address,location:{lng,lat}}]}`，最多 6 项 |
 
-`GET /api/sessions/:id/plans/:planId/legs` 返回 `{planId,revision,days:[{label,date?,legs}],truncated}`。计算结果存入该方案的 `routes`，适用于同一方案版本。每段有停留点 ID、方式、距离（米）、耗时（秒）、GCJ-02 折线、状态及可用的费用（元）。`unknown`、空折线和 `error` 表示无可用结果，零耗时是旧接口兼容值。最多计算 24 段，超出时 `truncated=true`。
+## 工作区和行程
 
-路线响应的 `schedule` 包含 `status`（`valid`、`conflict`、`incomplete`）、`issues[{type,dayIndex,stopId,message}]` 与 `days[].arrivals[{stopId,earliestMinute}]`。日内分钟从 00:00 起算，未知为 `null`。存在交通冲突时，方案仍可编辑并标为 `conflict`。
+以下路径相对于 `/api/sessions/:id`。
 
-每轮 Agent 的高德请求默认上限为 48 次，含重试，可通过 `AMAP_TURN_REQUEST_LIMIT` 调整。超限工具返回 `LOCAL_TURN_LIMIT`，交通段按未知降级。该预算与应用共享的 QPS 队列共同生效。
+| 方法与路径 | 请求 | 成功响应 |
+| --- | --- | --- |
+| GET `/workspace` | 无 | `TravelWorkspace` |
+| PATCH `/workspace` | `{revision,requirements?,savedPlaces?}` | 更新后的 `TravelWorkspace` |
+| POST `/plans/:planId/select` | 无 | `{ok:true}` |
+| PATCH `/plans/:planId` | `{revision?,title?,summary?,budgetYuan?,days?}` | `{ok:true,plan}` |
+| GET `/plans/:planId/legs` | 无 | 方案该版本的 `PlanLegsResponse` |
+| GET `/plans/:planId/export` | 无 | ZIP 附件，含 Markdown 和 JSON 行程单及可生成的每日 PNG |
+
+- `TravelWorkspace` 包含 `revision, requirements, plans, activePlanId, planProposal, savedPlaces, hotelCandidates, selectedHotel`。无选中方案或酒店时，对应字段为 `null`。
+- `requirements` 接收 `destination,startDate,endDate,days,budgetYuan,travelers,interests,transportPreference,hotelPreference,mustVisit,notes`。日期为有效的 `YYYY-MM-DD`；需求按字段合并，收藏 `[{id,name,location:{lng,lat}}]` 整体替换，最多 30 项。
+- `TripPlan` 包含 `id,title,summary?,budgetYuan?,days,revision,createdAt,updatedAt,citycode?,transportMode?,routes?,hotel?`。每日数据为 `{label,date?,stops}`。
+- 行程 PATCH 可带方案 `revision`。`summary` 和 `budgetYuan` 可传 `null` 清空。提交 `days` 时替换整个数组，1–7 天、每天 1–15 个地点。地点为 `{id?,time,name,location,kind?,stayMinutes?,note?,locked?}`，时间形如 `HH:mm`。坐标接受对象和旧客户端的 `"经度,纬度"`。更新已有固定活动需保留原 ID、日期、地点、时长和时间。
+
+## 路线与地图
+
+`PlanLegsResponse` 为 `{planId,revision,days,truncated,schedule}`，每日为 `{label,date?,legs,hotelAccess?}`。单段包括 `fromStopId,toStopId,mode,distanceMeters,durationSeconds,polyline,status` 及可用的 `costYuan,line,boardStation,alightStation,error`。方式包括 `walking`、`driving`、`transit`、`bicycling`。折线格式为 `"lng,lat;lng,lat"`。
+
+- `status:"verified"` 表示高德返回可用线路。`unknown` 包含错误信息，折线为空，旧接口兼容字段 `durationSeconds:0` 不能用作耗时。最多计算 24 段，超过时 `truncated=true`。
+- `schedule` 返回 `{status,issues,days}`。状态为 `valid`、`conflict` 或 `incomplete`；问题项为 `{type,dayIndex,stopId,message}`，天序号从 0 开始。每日 `arrivals` 包含 `{stopId,earliestMinute}`，从 00:00 起算，无法计算时为 `null`。
+- 酒店接驳为 `hotelAccess.{departure?,return?}`，住宿端点 ID 形如 `hotel:<POI ID>`。已有酒店停留点的相关相邻路线在 `legs` 中。
+- 路线计算后附到同版本的 `plan.routes`。短期复用相同地点、交通方式及城市的成功路段。地图导出共用这些折线；PNG 生成失败时，ZIP 仍可包含行程单与降级说明。
+- `trip_render_map` 生成的文件，由 `GET /data/<文件名>` 读取。当前浏览器页面的旧图例将非步行方式合并显示，调用路线 API 可取得实际方式。
+
+## 酒店
+
+以下路径相对于 `/api/sessions/:id`。
+
+| 方法与路径 | 请求 | 成功响应 |
+| --- | --- | --- |
+| GET `/hotels` | 无 | `{revision,hotelCandidates,selectedHotel}` |
+| POST `/hotels/search` | `{revision,query:{city?,area?,keyword?,citycode?,center?}}`，`center` 为坐标对象 | `{revision,hotels,areas,warnings}`，最多 3 家；`areas` 为 `[{district,candidateIds}]` |
+| POST `/hotels/select` | `{revision,hotelId}` | 更新后的完整工作区 |
+
+候选包括 `id,name,location,district,address,rating,nearestMetro,commutes,price,availability`。地铁字段为 `{name,distanceMeters}` 或 `null`，通勤样本为 `{destination,mode,durationSeconds}`，不可用指标为 `null`。房价及库存分别使用 `price:null` 和 `availability:"unknown"`。搜索分项失败通过 `warnings` 返回。选择更新当前方案，并保留已锁定的地点。
+
+## SSE 事件
+
+每条消息格式为 `data: <JSON>\n\n`，按负载中的 `type` 分派。连接后先收到当前状态，正在执行的一轮最多补发最近 400 条事件；服务每 25 秒发送注释心跳。重连时读取工作区快照可取得最终状态。
+
+| type | 其他字段 |
+| --- | --- |
+| `ready` | `sessionId,busy,turnId,plans,selectedPlanId,planProposal` |
+| `status` | `busy,turnId?,note?` |
+| `interrupted` | `turnId`，工具退出后发出，随后会话变为空闲 |
+| `assistant_start`、`done` | 无 |
+| `delta`、`thinking` | `text` |
+| `tool_start` | `toolCallId,toolName,label,detail` |
+| `tool_end` | `toolCallId,toolName,ok,durationMs` |
+| `plan_saved` | `plan` |
+| `plan_selected` | `planId` |
+| `plan_proposal` | `proposal`，待确认建议或 `null` |
+| `workspace_updated` | `revision,changed`。酒店状态变化时可包含 `hotelCandidates` 或 `selectedHotel` |
+| `error` | `message` |
+
+最后的 `status.busy=false` 表示本轮已结束；成功轮通常在此之前发出 `done`。
+
+## 错误和配额
+
+JSON 错误为 `{error:string}`。400 表示参数、JSON 或排程校验失败；404 表示会话、方案、候选或路由不存在；409 表示当前轮忙或版本冲突；429 表示服务器无法腾出会话；500 表示服务内错误。酒店主查询遇到高德协议错误时返回 502 并附 `infocode`。交通查询失败会保留其他可用路段。
+
+每轮 Agent 的高德请求默认最多 48 次（含重试），可通过 `AMAP_TURN_REQUEST_LIMIT` 调整。触顶后工具获得 `LOCAL_TURN_LIMIT`，规划器对缺失路段返回 `unknown`。
+
+停止请求只针对提供的回合。已完成的写入保留，正在等待的高德请求可能先返回，随后工具退出并更新空闲状态。客户端可以保留已流式收到的文本。
+
+## 人工确认行程建议
+
+网页 Agent 调整当前选中方案时发布 `PlanProposal`，包含建议 `plan`、当前方案版本 `baseRevision`、可用的 `reason`、调整前后相邻交通总秒数 `beforeSeconds/afterSeconds`（未知为 `null`，不含住宿接驳）以及 `scheduleStatus`。
+
+`POST /api/sessions/:id/plan-proposals/:proposalId/decision` 接收 `{action:"apply"|"reject",patch?}`。`patch` 采用行程 PATCH 的可编辑字段，仅在应用时生效。应用会核对方案仍被选中且版本未变，重新计算路线并返回 `{ok,plan,schedule?}`。拒绝返回 `plan:null` 并保留原方案。失效标识返回 404，忙碌或方案已变返回 409。

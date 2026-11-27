@@ -37,3 +37,50 @@ test("验证实际交通时间并保留固定活动的顺序锚点", async () =>
   assert.ok(day);
   assert.deepEqual(suggestStopOrder(day), [0, 2, 1, 3].map((index) => day.stops[index]?.id));
 });
+
+test("仅日程变更时复用路线，改变地点后重新查询", async () => {
+  const store = new TripPlanStore();
+  const plan = store.save({ title: "路线", days: [{ label: "第一天", stops: [
+    { name: "起点", time: "09:00", location: { lng: 121.4, lat: 31.2 } },
+    { name: "终点", time: "10:00", location: { lng: 121.41, lat: 31.2 } },
+  ] }] });
+  let calls = 0;
+  const planning = new PlanningRoutes({ async planRoute({ mode }) {
+    calls += 1;
+    return { mode, distanceMeters: 1000, durationSeconds: 900, polyline: "121.4,31.2;121.41,31.2" };
+  } }, store);
+  await planning.routes(plan);
+  const onlyTitle = store.update(plan.id, { title: "新标题" });
+  await planning.routes(onlyTitle);
+  assert.equal(calls, 1);
+  const updated = store.update(plan.id, { days: [{ label: "第一天",
+    stops: onlyTitle.days[0]?.stops.map((stop, index) => index === 0
+      ? { ...stop, location: { ...stop.location, lng: 121.42 } }
+      : stop) ?? [],
+  }] });
+  await planning.routes(updated);
+  assert.equal(calls, 2);
+});
+
+test("停止回合后忽略在途路线结果，并跳过后续路段", async () => {
+  const store = new TripPlanStore();
+  const plan = store.save({ title: "路线", days: [{ label: "第一天", stops: [
+    { name: "甲", time: "09:00", location: { lng: 121.4, lat: 31.2 } },
+    { name: "乙", time: "10:00", location: { lng: 121.41, lat: 31.2 } },
+    { name: "丙", time: "11:00", location: { lng: 121.42, lat: 31.2 } },
+  ] }] });
+  const controller = new AbortController();
+  let calls = 0;
+  let release = () => {};
+  const planning = new PlanningRoutes({ async planRoute() {
+    calls += 1;
+    await new Promise<void>((resolve) => { release = resolve; });
+    return undefined;
+  } }, store);
+  const pending = assert.rejects(planning.routes(plan, controller.signal), { name: "AbortError" });
+  controller.abort();
+  release();
+  await pending;
+  assert.equal(calls, 1);
+  assert.equal(store.get(plan.id)?.routes, undefined);
+});
