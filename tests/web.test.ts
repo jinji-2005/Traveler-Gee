@@ -268,3 +268,21 @@ test("酒店 HTTP 搜索与选择采用同一工作区，并通过 SSE 通知", 
     server.close();
   }
 });
+
+test("行程编辑可提交快照版本，旧版本返回 409", async () => {
+  const server = await startTestServer();
+  try {
+    const session = await server.manager.create();
+    const plan = session.travel.tripStore.save({ title: "原方案", days: [] });
+    const url = server.base + "/api/sessions/" + session.id + "/plans/" + plan.id;
+    const patch = () => fetch(url, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ revision: plan.revision, title: "改后的方案" }),
+    });
+    assert.equal((await patch()).status, 200);
+    assert.equal((await patch()).status, 409);
+  } finally {
+    server.close();
+  }
+});

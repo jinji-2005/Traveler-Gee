@@ -72,6 +72,7 @@ export interface TripPlanDraft {
 
 /** 网页编辑时提交的部分更新；缺省字段保持不变，null 表示清空 */
 export interface TripPlanPatch {
+  revision?: number;
   title?: string;
   summary?: string | null;
   budgetYuan?: number | null;

@@ -184,6 +184,7 @@ export class TripPlanStore {
   update(planId: string, patch: TripPlanPatch, source: PlanSource = "user"): TripPlan {
     const existing = this.plans.get(planId);
     if (!existing) throw new Error(`方案 ${planId} 不存在`);
+    if (patch.revision !== undefined && patch.revision !== existing.revision) throw new WorkspaceConflictError();
 
     const now = new Date().toISOString();
     const plan: TripPlan = {

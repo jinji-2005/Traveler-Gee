@@ -30,3 +30,5 @@
 搜索与选择均可能返回 400、404 或 409；高德主查询失败返回 502，带可用的 `infocode`。地铁及分项路线查询失败时保留可用候选，并在 `warnings` 中说明。SSE 使用 `workspace_updated.changed` 的 `hotelCandidates` 与 `selectedHotel`。
 
 方案更新后按新版本重新校验排程。相同起终点、方式和城市的成功路线可在同一会话内短期复用；修改坐标或方式会查询新路段。
+
+`PATCH /api/sessions/:id/plans/:planId` 可同时提供方案 `revision` 防止覆盖较新编辑，冲突返回 409。停留点坐标接受 JSON 对象 `{lng,lat}` 和旧客户端的 `"经度,纬度"` 字符串。

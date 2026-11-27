@@ -167,7 +167,7 @@ export function createWebApp(options: { config: AppConfig; providers?: TravelPro
       const plan = session.updatePlan(planId, patch);
       res.json({ ok: true, plan });
     } catch (error) {
-      if (error instanceof BusyError) {
+      if (error instanceof BusyError || error instanceof WorkspaceConflictError) {
         res.status(409).json({ error: error.message });
         return;
       }
@@ -300,6 +300,10 @@ export function createWebApp(options: { config: AppConfig; providers?: TravelPro
   app.use((error: unknown, _req: Request, res: Response, _next: NextFunction) => {
     if (error instanceof BusyError) {
       res.status(429).json({ error: error.message });
+      return;
+    }
+    if (error instanceof SyntaxError && "status" in error && error.status === 400) {
+      res.status(400).json({ error: "请求体不是有效的 JSON" });
       return;
     }
     console.error("[web] 请求处理失败：", error);
