@@ -1,6 +1,7 @@
 import { defineTool } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import type { PlaceProvider } from "../providers/types.js";
+import { detectOutOfScopePlace, scopeErrorMessage } from "../utils/scope.js";
 import { jsonResult } from "./result.js";
 
 export function createGeocodeTool(amap: PlaceProvider) {
@@ -18,7 +19,17 @@ export function createGeocodeTool(amap: PlaceProvider) {
       ),
     }),
     async execute(_toolCallId, params) {
+      // 越界地名直接拒绝：让模型停下来说边界话术，而不是等一个空结果再发挥
+      const hit =
+        detectOutOfScopePlace(params.address) ??
+        (params.city ? detectOutOfScopePlace(params.city) : null);
+      if (hit) throw new Error(scopeErrorMessage(hit));
+
       const results = await amap.geocode(params.address, params.city);
+      const taiwan = results.find((item) => item.adcode?.startsWith("71"));
+      if (taiwan) {
+        throw new Error(scopeErrorMessage({ token: taiwan.formattedAddress, kind: "taiwan" }));
+      }
       return jsonResult({
         query: params.address,
         count: results.length,
