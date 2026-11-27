@@ -1,3 +1,4 @@
+import { formatLngLat, type RoutePlan } from "../amap/types.js";
 import { assessSchedule } from "./validate.js";
 import type { RouteProvider } from "../providers/types.js";
 import type { PlanDayLegs, PlanLeg, PlanLegsResponse } from "../trip/routes.js";
@@ -9,8 +10,12 @@ import { distanceMeters } from "../utils/geo.js";
 const WALK_LIMIT_METERS = 1_500;
 /** 单次最多计算的相邻路段数，防止多日行程一次打爆高德配额 */
 const MAX_LEGS = 24;
+const MAX_RECENT_ROUTES = 96;
+const RECENT_ROUTE_MS = 5 * 60_000;
 /** 复用方案版本的相邻路线数据，同版本并行计算合并。 */
 export class PlanningRoutes {
+  private readonly recentRoutes = new Map<string, { route: RoutePlan; at: number }>();
+  private readonly segmentInflight = new Map<string, Promise<RoutePlan | undefined>>();
   private readonly legInflight = new Map<string, Promise<PlanLegsResponse>>();
 
   constructor(private readonly provider: RouteProvider, private readonly store: TripPlanStore) {}
@@ -83,6 +88,25 @@ export class PlanningRoutes {
     return response;
   }
 
+  private async getSegment(query: Parameters<RouteProvider["planRoute"]>[0]): Promise<RoutePlan | undefined> {
+    const key = [query.mode, query.city, query.cityd, formatLngLat(query.origin), formatLngLat(query.destination)].join("|");
+    const cached = this.recentRoutes.get(key);
+    if (cached && Date.now() - cached.at < RECENT_ROUTE_MS) return cached.route;
+    if (cached) this.recentRoutes.delete(key);
+    const pending = this.segmentInflight.get(key);
+    if (pending) return pending;
+    const task = this.provider.planRoute(query).then((route) => {
+      if (route?.polyline) {
+        this.recentRoutes.set(key, { route, at: Date.now() });
+        const oldest = this.recentRoutes.keys().next().value;
+        if (this.recentRoutes.size > MAX_RECENT_ROUTES && oldest) this.recentRoutes.delete(oldest);
+      }
+      return route;
+    }).finally(() => this.segmentInflight.delete(key));
+    this.segmentInflight.set(key, task);
+    return task;
+  }
+
   private async queryLeg(
     plan: TripPlan,
     from: Pick<TripStop, "id" | "location">,
@@ -102,7 +126,7 @@ export class PlanningRoutes {
     } satisfies PlanLeg;
 
     try {
-      const route = await this.provider.planRoute({
+      const route = await this.getSegment({
         origin: from.location,
         destination: to.location,
         mode,
