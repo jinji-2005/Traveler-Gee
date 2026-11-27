@@ -97,7 +97,7 @@ Agent、对话上下文和 `TripPlanStore`，刷新页面只重连 SSE，不会�
 | `GET /api/sessions` | 列出内存里最近的会话：标题取首条用户消息、对话轮次、方案数、最近活跃时间；顶栏「会话」下拉据此切回 |
 | `POST /api/sessions` | 新建会话，返回 `sessionId` |
 | `GET /api/sessions/:id` | 恢复会话：方案、当前选中项与纯文本对话历史 |
-| `GET /api/sessions/:id/events` | SSE 事件流：`ready` / `delta` / `tool_start` / `tool_end` / `plan_saved` / `usage` / `done` |
+| `GET /api/sessions/:id/events` | SSE 事件流：`ready` / `delta` / `tool_start` / `tool_end` / `ask` / `ask_clear` / `plan_saved` / `usage` / `done` |
 | `POST /api/sessions/:id/messages` | 发送消息，立即返回 202，回复通过 SSE 流式推送 |
 | `POST /api/sessions/:id/plans/:planId/select` | 标记当前采纳的方案 |
 | `PATCH /api/sessions/:id/plans/:planId` | 用户在网页上编辑方案（预算/停靠点），并把新版本同步给 Agent |

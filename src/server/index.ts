@@ -80,6 +80,7 @@ export function createWebApp(options: { config: AppConfig }): WebApp {
       selectedPlanId: session.travel.tripStore.getSelectedId(),
       history: session.history(),
       usage: session.tokenUsage(),
+      pendingAsk: session.pendingAsk,
     });
   });
 

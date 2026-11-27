@@ -17,6 +17,7 @@
 | `amap_static_map` | 生成地图 PNG | `center?`, `markers?`, `path?`, `zoom?`, `width?`, `height?` | 给方案配一张行程图 |
 | `trip_save_plan` | 保存结构化行程（本地工具，非高德接口） | `planId?`, `title`, `summary?`, `city?`, `days[]` | 方案定稿后写入网页，用于时间轴、地图与方案对比 |
 | `trip_render_map` | 渲染一天的完整路线图（本地工具，底层调用高德） | `planId?`/`stops`, `day?`, `city?`, `mode?`, `width?` | 方案定稿后出一张主图，标注线路、站点与出入口 |
+| `ask_user` | 向用户确认关键信息（本地工具，仅网页端） | `questions[]`: `{ question, options[] }` | 人数、预算、交通偏好缺失时，做成网页选项卡 |
 
 `category` 取值：`any` `hotel` `restaurant` `attraction` `subway` `shopping`
 （映射到高德分类码，见 `src/tools/poi-categories.ts`）
@@ -264,6 +265,25 @@
 - 一张图只放一天；不要为每个停留点单独出图，细节由前端按需放大。
 - 编号、折线和文字由 `src/render/` 自绘，底图水印保留。
 - `warnings` 非空时要在回答里转述（常见：缺 citycode 导致降级为步行）。
+
+### 3.11 `ask_user`（本地工具，仅网页端）
+
+把出发前必须问清的信息（人数、预算、交通、同行老人小孩）做成网页上的选项卡：
+每题给 2–4 个推荐选项，用户可以点选，也可以自己填一行。
+
+| 参数 | 类型 | 必填 | 默认 | 说明 |
+|---|---|---|---|---|
+| `questions` | array | 是 | — | 1–4 题 |
+| `questions[].question` | string | 是 | — | 一句话问题，≤60 字 |
+| `questions[].options` | string[] | 是 | — | 2–4 个推荐选项，每个 ≤20 字 |
+
+行为：
+
+- 只有网页端挂这个工具（`createTravelSession({ extraTools })`）；CLI 不挂，避免在终端里问一个没人能点的表单。
+- 工具只做参数整形并返回一句 ack；Web 服务层监听 `tool_execution_start`，把参数整形成 `ask` 事件推给浏览器。
+- 调用后模型应停止本轮，等用户点选；用户提交后前端把答案拼成一条普通用户消息发回来。
+- 用户不点卡片、直接打字回复时，服务端在 `prompt()` 里清掉 `pendingAsk` 并推 `ask_clear`，前端把卡片标记为已关闭。
+- 空题干、空选项会被丢掉；最多保留 4 题 × 4 个选项。
 
 ## 4. 高德错误码与重试
 

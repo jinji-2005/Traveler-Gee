@@ -580,6 +580,119 @@ button {
   padding: 8px 12px;
 }
 
+/* ---------- 出发前确认卡片 ---------- */
+.ask-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--card);
+  box-shadow: 0 10px 26px -22px rgba(35, 32, 28, 0.6);
+}
+
+.ask-head {
+  margin: 0;
+  font-size: 10px;
+  letter-spacing: 0.16em;
+  color: var(--accent);
+}
+
+.ask-q {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ask-question {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.ask-options {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.ask-option {
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: #fff;
+  padding: 3px 12px;
+  font-size: 12px;
+  color: var(--ink);
+}
+
+.ask-option:hover:not(:disabled) {
+  border-color: var(--line-strong);
+}
+
+.ask-option.is-picked {
+  border-color: var(--teal);
+  background: color-mix(in srgb, var(--teal) 12%, #fff);
+  color: var(--teal);
+  font-weight: 600;
+}
+
+.ask-input {
+  width: 132px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: #fff;
+  padding: 3px 10px;
+  font-family: inherit;
+  font-size: 12px;
+  color: var(--ink);
+}
+
+.ask-input:focus {
+  outline: 2px solid var(--teal);
+  outline-offset: 1px;
+}
+
+.ask-foot {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.ask-submit {
+  border: none;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #fff;
+  padding: 5px 14px;
+  font-size: 12px;
+}
+
+.ask-submit:disabled {
+  background: var(--line-strong);
+  cursor: default;
+}
+
+.ask-hint,
+.ask-answered {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.ask-answered {
+  margin: 0;
+}
+
+.ask-card.is-done {
+  opacity: 0.85;
+}
+
+.ask-card.is-done .ask-option,
+.ask-card.is-done .ask-input {
+  background: var(--paper);
+}
+
 /* ---------- markdown ---------- */
 
 .md {
@@ -1811,6 +1924,107 @@ button {
   font-size: 10px;
   font-weight: 500;
   color: var(--accent-deep);
+}
+
+/* 天气下拉：点一下看白天 / 夜间 / 实况的明细 */
+.head-weather.is-toggle {
+  position: relative;
+  cursor: pointer;
+}
+
+.head-weather.is-toggle:hover,
+.head-weather.is-open {
+  border-color: var(--line-strong);
+}
+
+.weather-caret {
+  font-size: 9px;
+  line-height: 1;
+  color: var(--muted);
+  transition: transform 0.15s ease;
+}
+
+.head-weather.is-open .weather-caret {
+  transform: rotate(180deg);
+}
+
+.weather-panel {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 30;
+  width: 236px;
+  padding: 9px 12px 7px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--card);
+  box-shadow: var(--shadow);
+  color: var(--ink);
+  font-size: 12px;
+  line-height: 1.5;
+  text-align: left;
+  white-space: normal;
+  cursor: default;
+}
+
+.weather-panel-head {
+  margin: 0 0 6px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.weather-slots {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.weather-slot {
+  padding: 5px 0;
+}
+
+.weather-slot + .weather-slot {
+  border-top: 1px dashed var(--line);
+}
+
+.weather-slot-main {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.weather-slot-name {
+  min-width: 28px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.weather-slot-icon {
+  font-size: 12px;
+  line-height: 1;
+}
+
+.weather-slot-text {
+  font-weight: 600;
+}
+
+.weather-slot-temp {
+  margin-left: auto;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--accent-deep);
+}
+
+.weather-slot-sub {
+  margin: 2px 0 0 28px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.weather-panel-empty {
+  margin: 0;
+  font-size: 11px;
+  color: var(--muted);
 }
 
 .head-weather.is-loading,
