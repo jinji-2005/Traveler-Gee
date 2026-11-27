@@ -1,3 +1,5 @@
+import { describeConflict, detectDayConflicts, shiftStopsFrom } from "./schedule.js";
+
 const DAY_COLORS = ["#b8482f", "#2f6f68", "#a9762a", "#6b5b95", "#5b6b7a", "#8a5a44", "#4a6fa5"];
 const STOP_KINDS = ["start", "sight", "food", "hotel", "transport", "other"];
 
@@ -582,12 +584,14 @@ function renderPlans() {
   const view = editing ? state.draftPlan : plan;
   const dayIndex = clampDayIndex(view);
   const day = view.days[dayIndex];
+  const dayConflicts = day ? detectDayConflicts(day) : [];
+  const conflictsByStop = new Map(dayConflicts.map((conflict) => [conflict.stopId, conflict]));
   const root = el("div", `plan${state.adoptedPlanId === plan.id ? " is-adopted" : ""}`);
 
-  root.append(renderPlanHead(plan, view, editing));
+  root.append(renderPlanHead(plan, view, editing, dayConflicts.length));
   if (day) {
     if (!editing) root.append(renderDayRoute(view, dayIndex));
-    root.append(renderDay(plan, view, day, dayIndex, editing));
+    root.append(renderDay(plan, view, day, dayIndex, editing, conflictsByStop));
   }
   root.append(renderPlanFoot(plan, view, editing, day));
   els.planBody.append(root);
@@ -699,7 +703,7 @@ function renderDayRoute(view, dayIndex) {
   return wrap;
 }
 
-function renderPlanHead(plan, view, editing) {
+function renderPlanHead(plan, view, editing, conflictCount) {
   const head = el("div", "plan-head");
   const left = el("div", "plan-head-main");
 
@@ -734,6 +738,9 @@ function renderPlanHead(plan, view, editing) {
   meta.append(el("span", null, `${view.days.length} 天`));
   const totalStops = view.days.reduce((sum, day) => sum + day.stops.length, 0);
   meta.append(el("span", null, `${totalStops} 个地点`));
+  if (conflictCount > 0) {
+    meta.append(el("span", "conflict-count", `⚠ ${conflictCount} 处时间冲突`));
+  }
 
   if (editing) {
     const budget = el("label", "budget-field");
@@ -800,7 +807,7 @@ function renderPlanHead(plan, view, editing) {
   return head;
 }
 
-function renderDay(plan, view, day, dayIndex, editing) {
+function renderDay(plan, view, day, dayIndex, editing, conflictsByStop) {
   const section = el("section", "day");
   const head = el("div", "day-head");
   head.append(el("span", "day-label", day.label));
@@ -821,19 +828,20 @@ function renderDay(plan, view, day, dayIndex, editing) {
     }
     list.append(
       editing
-        ? renderStopEditor(view, day, stop, stopIndex)
-        : renderStopReadonly(stop, stopIndex),
+        ? renderStopEditor(view, day, stop, stopIndex, dayIndex, conflictsByStop.get(stop.id))
+        : renderStopReadonly(plan, stop, stopIndex, dayIndex, conflictsByStop.get(stop.id)),
     );
   });
   section.append(list);
   return section;
 }
 
-function renderStopReadonly(stop, index) {
+function renderStopReadonly(plan, stop, index, dayIndex, conflict) {
   const item = el("li", "stop");
   item.dataset.stopId = stop.id;
   if (state.skipped.has(stop.id)) item.classList.add("is-skipped");
   if (state.selectedStopId === stop.id) item.classList.add("is-selected");
+  if (conflict) item.classList.add("is-conflict");
   item.addEventListener("click", (event) => {
     if (event.target.closest("input, label, button")) return;
     selectStop(stop.id);
@@ -846,6 +854,9 @@ function renderStopReadonly(stop, index) {
   body.append(el("p", "stop-name", stop.name));
   if (stop.note) body.append(el("p", "stop-note", stop.note));
   if (stop.stayMinutes) body.append(el("p", "stop-stay", `建议停留 ${stop.stayMinutes} 分钟`));
+  if (conflict) {
+    body.append(renderConflictTip(conflict, () => startEditWithShift(plan, dayIndex, conflict)));
+  }
   item.append(body);
 
   item.append(renderIncludeCheck(stop));
@@ -903,11 +914,12 @@ function zoomToLeg(legKey) {
   state.amapMap.setFitView(entry.lines, false, [70, 70, 70, cardSpace], 17);
 }
 
-function renderStopEditor(view, day, stop, index) {
+function renderStopEditor(view, day, stop, index, dayIndex, conflict) {
   const item = el("li", "stop-row");
   item.dataset.stopId = stop.id;
   if (state.skipped.has(stop.id)) item.classList.add("is-skipped");
   if (state.selectedStopId === stop.id) item.classList.add("is-selected");
+  if (conflict) item.classList.add("is-conflict");
 
   const main = el("div", "stop-row-main");
   main.append(el("span", "stop-seq", String(index + 1)));
@@ -918,7 +930,11 @@ function renderStopEditor(view, day, stop, index) {
   time.value = stop.time;
   time.setAttribute("aria-label", "到达时间");
   time.addEventListener("change", () => {
-    if (time.value) stop.time = time.value;
+    if (time.value) {
+      stop.time = time.value;
+      // 改了到达时间后立即重算冲突提示（草稿态，不会写服务端）
+      renderPlans();
+    }
   });
 
   const name = document.createElement("input");
@@ -945,6 +961,10 @@ function renderStopEditor(view, day, stop, index) {
       stay.value === "" || !Number.isFinite(value)
         ? undefined
         : Math.min(600, Math.max(1, Math.round(value)));
+  });
+  stay.addEventListener("change", () => {
+    // 停留时长影响离开时间，失焦后重算冲突提示（草稿态）
+    renderPlans();
   });
 
   const stayWrap = el("span", "stay-field");
@@ -987,6 +1007,9 @@ function renderStopEditor(view, day, stop, index) {
   sub.append(note, renderIncludeCheck(stop));
 
   item.append(main, sub);
+  if (conflict) {
+    item.append(renderConflictTip(conflict, () => shiftDraftConflict(view, dayIndex, conflict)));
+  }
   return item;
 }
 
@@ -1037,6 +1060,40 @@ function miniBtn(text, label, disabled, onClick) {
   button.disabled = Boolean(disabled);
   button.addEventListener("click", onClick);
   return button;
+}
+
+/** 冲突提示条：说明 + 顺延按钮；按钮动作由只读/编辑两种场景各自传入 */
+function renderConflictTip(conflict, onShift) {
+  const tip = el("div", "conflict-tip");
+  tip.append(el("span", "conflict-text", describeConflict(conflict)));
+  const shift = el("button", "mini-btn shift-btn", `顺延 ${conflict.minutesLate} 分钟`);
+  shift.type = "button";
+  shift.addEventListener("click", (event) => {
+    event.stopPropagation();
+    onShift();
+  });
+  tip.append(shift);
+  return tip;
+}
+
+/** 只读态点「顺延」：进入编辑草稿并先把时间整体后移，用户确认后点「保存方案」 */
+function startEditWithShift(plan, dayIndex, conflict) {
+  state.activeDayIndex = dayIndex;
+  startEdit(plan);
+  const day = state.draftPlan?.days[dayIndex];
+  if (!day) return;
+  day.stops = shiftStopsFrom(day.stops, conflict.stopIndex + 1, conflict.minutesLate);
+  renderPlans();
+  showToast(`已顺延 ${conflict.minutesLate} 分钟，确认后点「保存方案」`, 3200);
+}
+
+/** 编辑态顺延：只改草稿、不写服务端，等用户点「保存方案」 */
+function shiftDraftConflict(view, dayIndex, conflict) {
+  const day = view.days[dayIndex];
+  if (!day) return;
+  day.stops = shiftStopsFrom(day.stops, conflict.stopIndex + 1, conflict.minutesLate);
+  renderPlans();
+  showToast(`已顺延 ${conflict.minutesLate} 分钟，确认后点「保存方案」`, 3000);
 }
 
 function startEdit(plan) {
