@@ -1,7 +1,7 @@
 import type { PlanLegsResponse } from "./routes.js";
 import { assertDayTimes, assertLockedStops } from "../planning/validate.js";
 import { randomUUID } from "node:crypto";
-import type { TripDay, TripPlan, TripPlanDraft, TripPlanPatch, TravelWorkspace, TripRequirements, SavedPlace } from "./types.js";
+import type { TripDay, TripPlan, TripPlanDraft, TripPlanPatch, TravelWorkspace, TripRequirements, SavedPlace, HotelCandidate } from "./types.js";
 
 /** 每个会话最多保留的方案数，超出后淘汰最早创建的 */
 const MAX_PLANS_PER_SESSION = 8;
@@ -35,6 +35,14 @@ export class TripPlanStore {
   private revision = 0;
   private requirements: TripRequirements = {};
   private savedPlaces: SavedPlace[] = [];
+  private hotelCandidates: HotelCandidate[] = [];
+
+  /** 写入与当前行程版本匹配的酒店候选。 */
+  setHotelCandidates(hotels: HotelCandidate[], expectedRevision: number): void {
+    if (expectedRevision !== this.revision) throw new WorkspaceConflictError();
+    this.hotelCandidates = structuredClone(hotels);
+    this.touch(["hotelCandidates"]);
+  }
 
   /** 返回快照的当前版本。 */
   getRevision(): number {
@@ -49,6 +57,7 @@ export class TripPlanStore {
       plans: this.list(),
       activePlanId: this.selectedId,
       savedPlaces: this.savedPlaces,
+      hotelCandidates: this.hotelCandidates,
     });
   }
 
@@ -181,7 +190,8 @@ export class TripPlanStore {
     this.selectedId = null;
     this.requirements = {};
     this.savedPlaces = [];
-    this.touch(["plans", "activePlanId", "requirements", "savedPlaces"]);
+    this.hotelCandidates = [];
+    this.touch(["plans", "activePlanId", "requirements", "savedPlaces", "hotelCandidates"]);
   }
 
   private evictOverflow(): void {

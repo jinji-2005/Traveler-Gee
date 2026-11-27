@@ -105,4 +105,16 @@ export interface TravelWorkspace {
   plans: TripPlan[];
   activePlanId: string | null;
   savedPlaces: SavedPlace[];
+  hotelCandidates: HotelCandidate[];
+}
+
+/** 高德住宿 POI 及基于样本地点的交通比较。 */
+export interface HotelCandidate extends SavedPlace {
+  district: string | null;
+  address: string | null;
+  rating: number | null;
+  nearestMetro: { name: string; distanceMeters: number } | null;
+  commutes: Array<{ destination: string; mode: RouteMode; durationSeconds: number | null }>;
+  price: null;
+  availability: "unknown";
 }

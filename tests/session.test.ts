@@ -15,6 +15,7 @@ const EXPECTED_TOOLS = [
   "amap_search_poi",
   "amap_static_map",
   "amap_weather",
+  "hotel_search",
   "trip_inspect_plan",
   "trip_render_map",
   "trip_save_plan",

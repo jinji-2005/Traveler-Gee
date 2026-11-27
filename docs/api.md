@@ -14,3 +14,5 @@
 路线响应的 `schedule` 包含 `status`（`valid`、`conflict`、`incomplete`）、`issues[{type,dayIndex,stopId,message}]` 与 `days[].arrivals[{stopId,earliestMinute}]`。日内分钟从 00:00 起算，未知为 `null`。存在交通冲突时，方案仍可编辑并标为 `conflict`。
 
 每轮 Agent 的高德请求默认上限为 48 次，含重试，可通过 `AMAP_TURN_REQUEST_LIMIT` 调整。超限工具返回 `LOCAL_TURN_LIMIT`，交通段按未知降级。该预算与应用共享的 QPS 队列共同生效。
+
+工作区快照的 `hotelCandidates` 状态由 Agent 的 `hotel_search` 更新。候选项包含 POI 标识、GCJ-02 坐标、行政区、地址、评分、最近地铁直线距离和样本通勤；缺失项为 `null`，`price:null`、`availability:"unknown"`。
