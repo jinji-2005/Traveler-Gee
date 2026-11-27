@@ -1,6 +1,6 @@
 # 高德工具文档
 
-工具层是模型与高德 API 之间的唯一通道。所有工具定义在 `src/tools/`，注册表在 `src/tools/index.ts`。
+工具层是模型与高德 API 之间的唯一通道。工具定义在 `src/tools/` 与 `src/skills/<domain>/`，注册表在 `src/skills/index.ts`（`src/tools/index.ts` 仅保留兼容导出）。
 **增删改工具后，必须同步更新本文件。**
 
 ## 1. 工具总览
@@ -11,6 +11,7 @@
 | `amap_regeocode` | 坐标 → 地址 | `location` | 「我现在这个位置是哪儿」 |
 | `amap_search_poi` | 城市内搜 POI | `keywords`, `city?`, `category?`, `limit?` | 找酒店、餐厅、景点 |
 | `amap_search_nearby` | 周边搜 POI | `location`, `keywords?`, `category?`, `radiusMeters?`, `limit?` | 「酒店附近有什么吃的」 |
+| `amap_search_food` | 按菜系/预算/饭点找餐厅 | `location`, `city?`, `cuisine?`, `mealTime?`, `budgetPerPerson?`, `radiusMeters?`, `limit?` | 「附近人均 100 的午饭吃什么」 |
 | `amap_poi_detail` | POI 详情 | `id` | 补电话、营业时间、评分 |
 | `amap_plan_route` | 路径规划 | `origin`, `destination`, `mode`, `city?`, `cityd?` | 算距离、耗时、换乘 |
 | `amap_weather` | 天气预报 | `city` | 排行程前看天气 |
@@ -284,6 +285,55 @@
 - 调用后模型应停止本轮，等用户点选；用户提交后前端把答案拼成一条普通用户消息发回来。
 - 用户不点卡片、直接打字回复时，服务端在 `prompt()` 里清掉 `pendingAsk` 并推 `ask_clear`，前端把卡片标记为已关闭。
 - 空题干、空选项会被丢掉；最多保留 4 题 × 4 个选项。
+
+### 3.12 `amap_search_food`（餐饮推荐，底层调用高德）
+
+按当前位置、菜系、人均预算和用餐时段找附近餐厅。找吃的优先用它，不要再用 `amap_search_nearby` 泛搜「美食」。
+
+| 参数 | 类型 | 必填 | 默认 | 说明 |
+|---|---|---|---|---|
+| `location` | string | 是 | — | 当前停留点坐标「经度,纬度」，结果按到这里直线距离排序 |
+| `city` | string | 否 | — | 城市名（如「上海」），用于城市内关键词搜索和默认菜系推断 |
+| `cuisine` | string | 否 | 按城市推断 | 菜系/品类，如「本帮菜」「小吃」「面馆」「火锅」「咖啡」 |
+| `mealTime` | string | 否 | `any` | `lunch`（11:30–13:30）/ `dinner`（17:30–19:30）/ `any` |
+| `budgetPerPerson` | integer | 否 | — | 人均预算（元），只过滤有报价的店 |
+| `radiusMeters` | integer | 否 | 1500 | 200–5000 |
+| `limit` | integer | 否 | 5 | 3–8 |
+
+行为：
+
+- 周边搜索 + 城市关键词搜索（用菜系词，不用「美食」）合并去重；
+- 过滤：距离超过半径、人均超预算、营业时间不覆盖用餐窗口、评分过低（默认 4.0；高分店不足 3 家时放宽到 3.5）；
+- 前 3 家缺评分 / 人均 / 营业时间 / 招牌菜时，补一次 `amap_poi_detail`；
+- 排序：评分 → 饭点覆盖 → 距离；无评分的店只用于补足数量，并在结果里标注；
+- 菜系没有结果时自动放宽为「餐厅」，并在 `warnings` 里说明。
+
+返回示例：
+
+```json
+{
+  "query": { "location": "121.475213,31.228827", "city": "上海", "cuisine": "本帮菜", "mealTime": "lunch", "budgetPerPerson": 100, "radiusMeters": 1500 },
+  "count": 2,
+  "candidates": [
+    {
+      "id": "B0FF…",
+      "name": "光明邨大酒家(淮海中路总店)",
+      "rating": 4.7,
+      "costYuan": 69,
+      "openTime": "07:30-14:00 17:00-20:30",
+      "distanceMeters": 1187,
+      "address": "淮海中路588号",
+      "signatureDishes": ["蟹粉小笼", "生煎", "鲜肉月饼"],
+      "mealTimeCovered": true,
+      "note": "评分 4.7 · 人均约 ¥69 · 营业 07:30-14:00 17:00-20:30 · 距此约 1187 米"
+    }
+  ],
+  "warnings": ["已过滤 1 家评分/预算/饭点不合适的结果"],
+  "notice": "评分、人均和营业时间来自高德 POI，可能过期；距离是直线距离…"
+}
+```
+
+约定：`distanceMeters` 是直线距离，真实步行/车程仍需 `amap_plan_route`；菜单、排队、预约信息不在此接口内。
 
 ## 4. 高德错误码与重试
 
