@@ -267,6 +267,18 @@ ${warningBlock}
   <p>路线与耗时来自高德实时规划；评分、价格与营业时间可能变化，以现场和官方渠道为准。</p>
   <p>底图版权归高德所有，请保留水印，不要对外分发。</p>
 </footer>
+<div class="photo-lightbox" id="photo-lightbox" role="dialog" aria-modal="true" aria-label="地点实景大图" hidden>
+  <button class="lightbox-close" type="button" aria-label="关闭大图">×</button>
+  <button class="lightbox-arrow lightbox-prev" type="button" aria-label="上一张">‹</button>
+  <figure class="lightbox-figure">
+    <img class="lightbox-image" alt="">
+    <figcaption class="lightbox-caption">
+      <strong class="lightbox-name"></strong>
+      <span class="lightbox-count"></span>
+    </figcaption>
+  </figure>
+  <button class="lightbox-arrow lightbox-next" type="button" aria-label="下一张">›</button>
+</div>
 <script>${PAGE_JS}</script>
 </body>
 </html>`;
@@ -325,7 +337,7 @@ function renderDaySection(view: DayView, planTitle: string, photos: PlanPhotos):
       <div class="photo-info">
         <span class="photo-eyebrow">地点实景</span>
         <strong class="photo-name"></strong>
-        <span class="photo-hint">点击缩略图切换</span>
+        <span class="photo-hint">点缩略图切换 · 点大图放大</span>
         <div class="photo-thumbs"></div>
       </div>
     </div>
@@ -479,7 +491,7 @@ main { max-width: 1360px; margin: 0 auto; }
 .map-note { margin: 8px 3px 0; font-size: 11.5px; color: var(--muted); }
 .photo-card { position: absolute; left: 14px; bottom: 42px; z-index: 6; width: min(340px, calc(100% - 28px)); display: grid; grid-template-columns: 120px minmax(0, 1fr); gap: 10px; padding: 10px; background: rgba(255, 253, 248, 0.96); border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 16px 40px -24px rgba(35, 32, 28, 0.8); backdrop-filter: blur(6px); }
 .photo-card[hidden] { display: none; }
-.photo-main { width: 100%; height: 100px; object-fit: cover; border-radius: 9px; background: var(--paper); display: block; }
+.photo-main { width: 100%; height: 100px; object-fit: cover; border-radius: 9px; background: var(--paper); display: block; cursor: zoom-in; }
 .photo-info { align-self: center; min-width: 0; display: flex; flex-direction: column; gap: 2px; padding-right: 18px; }
 .photo-eyebrow { font-size: 9.5px; letter-spacing: 0.16em; color: var(--accent); }
 .photo-name { font-size: 13px; overflow-wrap: anywhere; }
@@ -490,6 +502,20 @@ main { max-width: 1360px; margin: 0 auto; }
 .photo-thumb.is-active { border-color: var(--accent); }
 .photo-close { position: absolute; top: 5px; right: 6px; width: 22px; height: 22px; border: 0; border-radius: 50%; background: rgba(35, 32, 28, 0.08); color: var(--muted); font-size: 15px; line-height: 1; padding: 0; }
 .photo-close:hover { background: rgba(35, 32, 28, 0.16); color: var(--ink); }
+.photo-lightbox { position: fixed; inset: 0; z-index: 100; display: flex; align-items: center; justify-content: center; padding: 24px; background: rgba(20, 17, 14, 0.92); }
+.photo-lightbox[hidden] { display: none; }
+.lightbox-figure { margin: 0; display: flex; flex-direction: column; align-items: center; gap: 10px; max-width: min(1100px, 92vw); }
+.lightbox-image { max-width: min(1100px, 92vw); max-height: 82vh; border-radius: 10px; object-fit: contain; background: #111; box-shadow: 0 28px 80px -30px #000; display: block; }
+.lightbox-caption { display: flex; align-items: baseline; gap: 12px; color: #f4efe5; }
+.lightbox-name { font-size: 14px; font-weight: 600; }
+.lightbox-count { font-size: 12px; opacity: 0.7; }
+.lightbox-close, .lightbox-arrow { position: absolute; border: 1px solid rgba(255, 255, 255, 0.24); background: rgba(255, 255, 255, 0.1); color: #fff; border-radius: 50%; width: 42px; height: 42px; font-size: 22px; line-height: 1; padding: 0; }
+.lightbox-close { top: 18px; right: 20px; }
+.lightbox-arrow { top: 50%; transform: translateY(-50%); }
+.lightbox-prev { left: 20px; }
+.lightbox-next { right: 20px; }
+.lightbox-close:hover, .lightbox-arrow:hover { background: rgba(255, 255, 255, 0.2); }
+body.lightbox-open { overflow: hidden; }
 .map-empty { display: grid; place-items: center; min-height: 280px; border: 1px dashed var(--line); border-radius: 20px; color: var(--muted); background: rgba(255, 253, 248, 0.6); font-size: 13px; padding: 24px; text-align: center; }
 .timeline { background: var(--card); border: 1px solid var(--line); border-radius: 20px; padding: 16px 18px 18px; box-shadow: var(--shadow); max-height: min(76vh, 820px); overflow: auto; }
 .stop-row { display: grid; grid-template-columns: 56px 28px minmax(0, 1fr); gap: 10px; align-items: start; width: 100%; text-align: left; border: 1px solid transparent; border-radius: 14px; background: transparent; padding: 9px 8px; color: var(--ink); }
@@ -534,6 +560,10 @@ footer p { margin: 3px 0; }
   .stop-row.has-photo { grid-template-columns: 48px 26px minmax(0, 1fr) 56px; }
   .stop-thumb { width: 54px; height: 44px; }
   .stop-time { font-size: 11px; }
+  .lightbox-arrow { width: 38px; height: 38px; top: auto; bottom: 22px; transform: none; }
+  .lightbox-prev { left: 20px; }
+  .lightbox-next { right: 20px; }
+  .lightbox-image { max-height: 76vh; }
 }
 @media print {
   body { background: #fff; padding: 0; }
@@ -551,6 +581,10 @@ const PAGE_JS = `
   var sections = Array.prototype.slice.call(document.querySelectorAll('.day'));
   var tabs = Array.prototype.slice.call(document.querySelectorAll('.day-tab'));
   var state = { day: 0, scale: 1, tx: 0, ty: 0 };
+  var lightbox = document.getElementById('photo-lightbox');
+  var lightboxPhotos = [];
+  var lightboxIndex = 0;
+  var lightboxName = '';
 
   function activeSection() { return sections[state.day] || null; }
   function activeCanvas() {
@@ -637,7 +671,48 @@ const PAGE_JS = `
         thumbs.appendChild(button);
       });
     }
+    card.__photos = images.map(function (image) {
+      return { src: image.src, alt: image.alt || '' };
+    });
+    card.__name = source.getAttribute('data-name') || '';
     card.hidden = false;
+  }
+  function applyLightbox() {
+    if (!lightbox) return;
+    var photo = lightboxPhotos[lightboxIndex];
+    if (!photo) return;
+    var image = lightbox.querySelector('.lightbox-image');
+    var name = lightbox.querySelector('.lightbox-name');
+    var count = lightbox.querySelector('.lightbox-count');
+    var prev = lightbox.querySelector('.lightbox-prev');
+    var next = lightbox.querySelector('.lightbox-next');
+    if (image) {
+      image.src = photo.src;
+      image.alt = photo.alt || lightboxName;
+    }
+    if (name) name.textContent = lightboxName;
+    if (count) count.textContent = (lightboxIndex + 1) + ' / ' + lightboxPhotos.length;
+    if (prev) prev.hidden = lightboxPhotos.length < 2;
+    if (next) next.hidden = lightboxPhotos.length < 2;
+  }
+  function openLightbox(photos, name) {
+    if (!lightbox || photos.length === 0) return;
+    lightboxPhotos = photos;
+    lightboxIndex = 0;
+    lightboxName = name;
+    applyLightbox();
+    lightbox.hidden = false;
+    document.body.classList.add('lightbox-open');
+  }
+  function closeLightbox() {
+    if (!lightbox) return;
+    lightbox.hidden = true;
+    document.body.classList.remove('lightbox-open');
+  }
+  function stepLightbox(delta) {
+    if (!lightbox || lightboxPhotos.length < 2) return;
+    lightboxIndex = (lightboxIndex + delta + lightboxPhotos.length) % lightboxPhotos.length;
+    applyLightbox();
   }
   function selectStop(dayIndex, stopIndex) {
     if (dayIndex !== state.day) showDay(dayIndex);
@@ -692,6 +767,42 @@ const PAGE_JS = `
       if (card) card.hidden = true;
     });
   });
+  Array.prototype.forEach.call(document.querySelectorAll('.photo-main'), function (image) {
+    image.addEventListener('click', function (event) {
+      event.stopPropagation();
+      var card = image.closest('.photo-card');
+      if (card && card.__photos && card.__photos.length > 0) {
+        openLightbox(card.__photos, card.__name || '');
+      }
+    });
+  });
+  if (lightbox) {
+    var lightboxClose = lightbox.querySelector('.lightbox-close');
+    var lightboxPrev = lightbox.querySelector('.lightbox-prev');
+    var lightboxNext = lightbox.querySelector('.lightbox-next');
+    if (lightboxClose) lightboxClose.addEventListener('click', closeLightbox);
+    if (lightboxPrev) lightboxPrev.addEventListener('click', function () { stepLightbox(-1); });
+    if (lightboxNext) lightboxNext.addEventListener('click', function () { stepLightbox(1); });
+    lightbox.addEventListener('click', function (event) {
+      if (event.target === lightbox) closeLightbox();
+    });
+    document.addEventListener('keydown', function (event) {
+      if (lightbox.hidden) return;
+      if (event.key === 'Escape') closeLightbox();
+      else if (event.key === 'ArrowLeft') stepLightbox(-1);
+      else if (event.key === 'ArrowRight') stepLightbox(1);
+    });
+    var swipeStart = null;
+    lightbox.addEventListener('touchstart', function (event) {
+      if (event.touches.length === 1) swipeStart = event.touches[0].clientX;
+    }, { passive: true });
+    lightbox.addEventListener('touchend', function (event) {
+      if (swipeStart === null) return;
+      var dx = event.changedTouches[0].clientX - swipeStart;
+      swipeStart = null;
+      if (Math.abs(dx) > 40) stepLightbox(dx < 0 ? 1 : -1);
+    }, { passive: true });
+  }
 
   Array.prototype.forEach.call(document.querySelectorAll('.map-viewport'), function (viewport) {
     var pointers = new Map();
