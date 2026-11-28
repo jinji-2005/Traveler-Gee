@@ -85,6 +85,8 @@ test("导出为单文件可交互 HTML，包含底图、路线、时间轴和切
   assert.match(html, /data:image\/png;base64,/);
   assert.match(html, /<svg /);
   assert.match(html, /addEventListener\('wheel'/);
+  assert.match(html, /addEventListener\('touchstart'/);
+  assert.match(html, /addEventListener\('touchmove'/);
   assert.doesNotMatch(html, /<script src=/);
   assert.doesNotMatch(html, /jszip/i);
   assert.deepEqual(archive.warnings, []);

@@ -223,7 +223,7 @@ function renderDaySection(view: DayView, planTitle: string): string {
           <button type="button" data-action="reset" aria-label="复位">⟲</button>
         </div>
       </div>
-      <p class="map-note">拖拽移动 · 滚轮缩放 · 双击复位 · 点击编号定位</p>`
+      <p class="map-note">拖拽移动 · 滚轮/双指缩放 · 双击复位 · 点击编号定位</p>`
     : `<div class="map-empty">这一天的路线图未能生成，可回到网页端查看；下方时间轴仍然可用。</div>`;
 
   return `<section class="day" data-day="${index}"${index === 0 ? "" : " hidden"}>
@@ -506,9 +506,57 @@ const PAGE_JS = `
   });
 
   Array.prototype.forEach.call(document.querySelectorAll('.map-viewport'), function (viewport) {
-    var dragging = false;
-    var lastX = 0;
-    var lastY = 0;
+    var pointers = new Map();
+    var drag = null;
+    var pinch = null;
+
+    function pinchMetrics() {
+      var values = Array.prototype.slice.call(pointers.values());
+      var first = values[0];
+      var second = values[1];
+      if (!first || !second) return null;
+      var rect = viewport.getBoundingClientRect();
+      return {
+        distance: Math.max(1, Math.hypot(first.x - second.x, first.y - second.y)),
+        cx: (first.x + second.x) / 2 - rect.left,
+        cy: (first.y + second.y) / 2 - rect.top,
+      };
+    }
+    function beginPinch() {
+      var metrics = pinchMetrics();
+      if (!metrics) return;
+      pinch = {
+        distance: metrics.distance,
+        cx: metrics.cx,
+        cy: metrics.cy,
+        scale: state.scale,
+        tx: state.tx,
+        ty: state.ty,
+      };
+    }
+    function updatePinch() {
+      if (!pinch) return;
+      var metrics = pinchMetrics();
+      if (!metrics) return;
+      var next = Math.min(4, Math.max(0.7, (pinch.scale * metrics.distance) / pinch.distance));
+      var k = next / pinch.scale;
+      state.scale = next;
+      state.tx = pinch.cx - (pinch.cx - pinch.tx) * k + (metrics.cx - pinch.cx);
+      state.ty = pinch.cy - (pinch.cy - pinch.ty) * k + (metrics.cy - pinch.cy);
+      applyTransform();
+    }
+    function endPointer(event) {
+      pointers.delete(event.pointerId);
+      if (pointers.size < 2) pinch = null;
+      if (pointers.size === 0) {
+        drag = null;
+        viewport.classList.remove('is-dragging');
+      } else if (pointers.size === 1) {
+        var remaining = Array.prototype.slice.call(pointers.values())[0];
+        drag = remaining ? { x: remaining.x, y: remaining.y } : null;
+      }
+    }
+
     viewport.addEventListener('wheel', function (event) {
       if (viewport.closest('.day').hidden) return;
       event.preventDefault();
@@ -518,27 +566,101 @@ const PAGE_JS = `
       zoomAt(px, py, state.scale * (event.deltaY < 0 ? 1.12 : 0.9));
     }, { passive: false });
     viewport.addEventListener('pointerdown', function (event) {
-      if (event.target.closest('.hotspot') || event.target.closest('.map-toolbar')) return;
-      dragging = true;
-      lastX = event.clientX;
-      lastY = event.clientY;
+      if (event.pointerType === 'touch') return;
+      if (event.target.closest('.map-toolbar')) return;
       viewport.setPointerCapture(event.pointerId);
-      viewport.classList.add('is-dragging');
+      pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+      if (pointers.size === 1) {
+        drag = { x: event.clientX, y: event.clientY };
+        viewport.classList.add('is-dragging');
+      } else if (pointers.size === 2) {
+        drag = null;
+        beginPinch();
+      }
     });
     viewport.addEventListener('pointermove', function (event) {
-      if (!dragging) return;
-      state.tx += event.clientX - lastX;
-      state.ty += event.clientY - lastY;
-      lastX = event.clientX;
-      lastY = event.clientY;
+      if (!pointers.has(event.pointerId)) return;
+      pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+      if (pointers.size >= 2) {
+        if (!pinch) beginPinch();
+        else updatePinch();
+        return;
+      }
+      if (!drag) return;
+      state.tx += event.clientX - drag.x;
+      state.ty += event.clientY - drag.y;
+      drag = { x: event.clientX, y: event.clientY };
       applyTransform();
     });
-    function stopDrag() {
-      dragging = false;
-      viewport.classList.remove('is-dragging');
+    viewport.addEventListener('pointerup', endPointer);
+    viewport.addEventListener('pointercancel', endPointer);
+
+    // 手机端用 TouchEvent：单指拖动、双指捏合；桌面端仍走 PointerEvent + wheel。
+    var touchState = null;
+    function touchMetrics(event) {
+      var first = event.touches[0];
+      var second = event.touches[1];
+      if (!first || !second) return null;
+      var rect = viewport.getBoundingClientRect();
+      return {
+        distance: Math.max(1, Math.hypot(first.clientX - second.clientX, first.clientY - second.clientY)),
+        cx: (first.clientX + second.clientX) / 2 - rect.left,
+        cy: (first.clientY + second.clientY) / 2 - rect.top,
+      };
     }
-    viewport.addEventListener('pointerup', stopDrag);
-    viewport.addEventListener('pointercancel', stopDrag);
+    viewport.addEventListener('touchstart', function (event) {
+      if (event.touches.length >= 2) {
+        var metrics = touchMetrics(event);
+        if (metrics) {
+          touchState = {
+            mode: 'pinch',
+            distance: metrics.distance,
+            cx: metrics.cx,
+            cy: metrics.cy,
+            scale: state.scale,
+            tx: state.tx,
+            ty: state.ty,
+          };
+          event.preventDefault();
+        }
+      } else if (event.touches.length === 1) {
+        var touch = event.touches[0];
+        if (touch) touchState = { mode: 'drag', x: touch.clientX, y: touch.clientY };
+      }
+    }, { passive: false });
+    viewport.addEventListener('touchmove', function (event) {
+      if (!touchState) return;
+      if (touchState.mode === 'pinch' && event.touches.length >= 2) {
+        var metrics = touchMetrics(event);
+        if (!metrics) return;
+        var next = Math.min(4, Math.max(0.7, (touchState.scale * metrics.distance) / touchState.distance));
+        var k = next / touchState.scale;
+        state.scale = next;
+        state.tx = touchState.cx - (touchState.cx - touchState.tx) * k + (metrics.cx - touchState.cx);
+        state.ty = touchState.cy - (touchState.cy - touchState.ty) * k + (metrics.cy - touchState.cy);
+        applyTransform();
+        event.preventDefault();
+        return;
+      }
+      if (touchState.mode === 'drag' && event.touches.length === 1) {
+        var touch = event.touches[0];
+        if (!touch) return;
+        state.tx += touch.clientX - touchState.x;
+        state.ty += touch.clientY - touchState.y;
+        touchState.x = touch.clientX;
+        touchState.y = touch.clientY;
+        applyTransform();
+        event.preventDefault();
+      }
+    }, { passive: false });
+    viewport.addEventListener('touchend', function (event) {
+      if (event.touches.length === 0) {
+        touchState = null;
+      } else if (event.touches.length === 1) {
+        var touch = event.touches[0];
+        touchState = touch ? { mode: 'drag', x: touch.clientX, y: touch.clientY } : null;
+      }
+    });
     viewport.addEventListener('dblclick', resetView);
     Array.prototype.forEach.call(viewport.querySelectorAll('.map-toolbar button'), function (button) {
       button.addEventListener('click', function (event) {
