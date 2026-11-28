@@ -3,12 +3,11 @@ import type { LegSegment, LegSegmentMode, PlanDayLegs, PlanLeg, PlanLegsResponse
 import { findMetroHubNear, shortStationName, type MetroHub } from "../amap/metro.js";
 import type { LngLat, RoutePlan, TransitLeg } from "../amap/types.js";
 import { distanceMeters } from "../utils/geo.js";
+import { MAX_ROUTE_LEGS } from "./limits.js";
 import type { TripPlan, TripStop, TripTransportMode } from "./types.js";
 
 /** 未指定交通方式时，直线距离小于该值按步行推断 */
 const WALK_LIMIT_METERS = 1_500;
-/** 单次最多计算的相邻路段数，防止多日行程一次打爆高德配额 */
-export const MAX_LEGS = 24;
 
 /** 驾车路线超过直线距离 4 倍、且多绕 3 公里以上，判定为绕行（终点多半在步行区） */
 const DETOUR_FACTOR = 4;
@@ -43,7 +42,7 @@ export async function planTripLegs(
   amap: LegProvider, plan: TripPlan, checkActive: () => void = () => {},
 ): Promise<PlanLegsResponse> {
   const planner = new LegPlanner(amap, plan.city ?? plan.citycode, plan.transportMode);
-  let remaining = MAX_LEGS;
+  let remaining = MAX_ROUTE_LEGS;
   let truncated = false;
   const days: PlanDayLegs[] = [];
 

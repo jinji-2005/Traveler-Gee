@@ -11,13 +11,11 @@ import {
   type TripStopKind,
   type TripTransportMode,
 } from "../trip/types.js";
+import { MAX_STOPS_PER_DAY, MAX_TRIP_DAYS } from "../trip/limits.js";
 import type { TripPlanStore } from "../trip/store.js";
 import { planTargetSchema, resolvePlanTarget } from "./plan-target.js";
 import { describeSchedule } from "./plan-view.js";
 import { jsonResult } from "./result.js";
-
-const MAX_DAYS = 7;
-const MAX_STOPS_PER_DAY = 15;
 
 const STOP_KINDS: TripStopKind[] = ["start", "sight", "food", "hotel", "transport", "other"];
 const TIME_PATTERN = /^([01]?\d|2[0-3]):[0-5]\d$/;
@@ -83,7 +81,7 @@ export function createTripPlanTool(store: TripPlanStore, planning?: PlanningRout
             { description: `按时间排序的停留点，每天最多 ${MAX_STOPS_PER_DAY} 个` },
           ),
         }),
-        { minItems: 1, maxItems: MAX_DAYS, description: "按天组织的行程" },
+        { minItems: 1, maxItems: MAX_TRIP_DAYS, description: "按天组织的行程" },
       ),
     }, { additionalProperties: false }),
     async execute(_toolCallId, params, signal) {
@@ -183,8 +181,8 @@ function normalizeDraft(params: TripPlanParams): TripPlanDraft {
   if (params.days.length === 0) {
     throw new Error("行程至少要包含一天");
   }
-  if (params.days.length > MAX_DAYS) {
-    throw new Error(`行程最多 ${MAX_DAYS} 天，当前 ${params.days.length} 天`);
+  if (params.days.length > MAX_TRIP_DAYS) {
+    throw new Error(`行程最多 ${MAX_TRIP_DAYS} 天，当前 ${params.days.length} 天`);
   }
 
   const city = params.city?.trim() || undefined;
