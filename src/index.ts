@@ -47,7 +47,7 @@ async function startSession(options: { persistSession: boolean }): Promise<Trave
   const travel = await createTravelSession({ persistSession: options.persistSession });
   const model = travel.session.model;
   const modelLabel = model ? `${model.provider}/${model.id}` : "未配置";
-  stdout.write(`行迹已就绪 | 模型：${modelLabel} | 工具：${travel.tools.length} 个\n`);
+  stdout.write(`奇迹行者已就绪 | 模型：${modelLabel} | 工具：${travel.tools.length} 个\n`);
   return travel;
 }
 

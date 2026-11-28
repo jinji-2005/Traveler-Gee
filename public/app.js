@@ -948,7 +948,7 @@ async function downloadPlan(planId) {
     const blob = await response.blob();
     const filename =
       parseFilename(response.headers.get("Content-Disposition")) ||
-      `行迹-${plan?.title ?? "行程"}.zip`;
+      `奇迹行者-${plan?.title ?? "行程"}.zip`;
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;

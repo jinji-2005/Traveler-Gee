@@ -459,7 +459,7 @@ async function main(): Promise<void> {
 
   const { app, manager } = createWebApp({ config });
   const server = app.listen(port, config.web.host, () => {
-    console.log(`行迹 Web 版已启动：http://${config.web.host}:${port}`);
+    console.log(`奇迹行者 Web 版已启动：http://${config.web.host}:${port}`);
     console.log(`模型：${config.llm?.model ?? "Pi 已登录模型"}｜浏览器地图：${config.web.amapJsKey ? "高德 JS API" : "SVG 示意（未配置 AMAP_JS_KEY）"}`);
   });
 

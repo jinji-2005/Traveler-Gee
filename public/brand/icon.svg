@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="行迹：背包出发的小狐狸">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="奇迹行者：背包出发的小狐狸">
 <circle cx="256" cy="256" r="256" fill="#F3EBDD"/>
 <g transform="translate(-14 8)">
 <g fill="#D9663A"><path d="M206 300 C150 306 104 280 90 226 C86 210 98 200 112 206 C152 222 190 250 222 284 Z"/><rect x="176" y="262" width="176" height="88" rx="44"/><rect x="196" y="316" width="34" height="88" rx="17" transform="rotate(14 213 326)"/><rect x="304" y="316" width="34" height="88" rx="17" transform="rotate(-16 321 326)"/><path d="M270 262 L280 232 L316 230 L360 262 L350 300 Z"/><path d="M302 224 C302 190 328 170 360 170 C386 170 402 186 412 204 L452 252 C456 258 452 266 444 266 L366 272 C328 276 302 256 302 224 Z"/><path d="M320 190 L338 104 L384 182 Z"/></g>

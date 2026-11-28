@@ -52,7 +52,7 @@ export async function buildPlanArchive(input: {
 
   return {
     buffer,
-    filename: `行迹-${safeName(plan.title)}-v${plan.revision}.zip`,
+    filename: `奇迹行者-${safeName(plan.title)}-v${plan.revision}.zip`,
     warnings,
   };
 }
@@ -166,7 +166,7 @@ export function planToMarkdown(
     lines.push("");
   }
 
-  lines.push("---", "由「行迹」生成 · 路线与耗时来自高德实时规划 · 价格与营业时间以现场为准");
+  lines.push("---", "由「奇迹行者」生成 · 路线与耗时来自高德实时规划 · 价格与营业时间以现场为准");
   return lines.join("\n");
 }
 

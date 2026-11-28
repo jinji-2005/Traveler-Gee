@@ -44,7 +44,7 @@ test("会话装配出完整的工具集", async () => {
   try {
     assert.equal(travel.tools.length, EXPECTED_TOOLS.length);
     assert.deepEqual(travel.session.getActiveToolNames().sort(), EXPECTED_TOOLS);
-    assert.match(travel.session.systemPrompt, /行迹/);
+    assert.match(travel.session.systemPrompt, /奇迹行者/);
     const first = travel.tripStore.save({ title: "甲", days: [] });
     const second = travel.tripStore.save({ title: "乙", days: [] });
     travel.tripStore.update(second.id, { title: "乙已编辑" });
