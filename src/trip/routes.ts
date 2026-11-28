@@ -56,7 +56,7 @@ export interface PlanLegsResponse {
   planId: string;
   revision: number;
   days: PlanDayLegs[];
-  /** 路段数超过上限时只返回前 MAX_LEGS 段 */
+  /** 路段数超过上限时只返回前 MAX_ROUTE_LEGS 段 */
   truncated: boolean;
   schedule?: ReturnType<typeof import("../planning/validate.js").assessSchedule>;
 }

@@ -274,3 +274,44 @@ test("工具保存 city 与 arriveBy；第一站的 arriveBy 被忽略，city �
     /citycode/,
   );
 });
+
+test("天数与单日站点超过上限时拒绝保存", async () => {
+  const store = new TripPlanStore();
+  const tool = createTripPlanTool(store);
+  const baseDay = DRAFT.days[0];
+  assert.ok(baseDay);
+
+  const tooManyDays = Array.from({ length: 8 }, (_, index) => ({
+    ...baseDay,
+    label: `第${index + 1}天`,
+  }));
+  await assert.rejects(
+    tool.execute(
+      "over-days",
+      { operation: "create", title: "八天行程", days: tooManyDays },
+      undefined,
+      undefined,
+      {} as never,
+    ),
+    /最多 7 天/,
+  );
+
+  const crowdedDay = {
+    label: "第一天",
+    stops: Array.from({ length: 16 }, (_, index) => ({
+      time: "09:00",
+      name: `第${index + 1}站`,
+      location: "121.480,31.230",
+    })),
+  };
+  await assert.rejects(
+    tool.execute(
+      "over-stops",
+      { operation: "create", title: "一天十六站", days: [crowdedDay] },
+      undefined,
+      undefined,
+      {} as never,
+    ),
+    /单日最多 15 个/,
+  );
+});

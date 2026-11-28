@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { DEFAULT_TURN_REQUEST_LIMIT } from "./trip/limits.js";
 
 /** 仓库根目录。src/ 与编译后的 dist/ 都位于根目录下一层。 */
 export const PROJECT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -104,7 +105,7 @@ export function loadAppConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     projectRoot: PROJECT_ROOT,
     dataDir: resolve(PROJECT_ROOT, readTrimmed(env, "DATA_DIR") ?? "data"),
     amap: {
-      turnRequestLimit: readPositiveInt(env, "AMAP_TURN_REQUEST_LIMIT", 48),
+      turnRequestLimit: readPositiveInt(env, "AMAP_TURN_REQUEST_LIMIT", DEFAULT_TURN_REQUEST_LIMIT),
       key: amapKey,
       baseUrl: readTrimmed(env, "AMAP_BASE_URL") ?? "https://restapi.amap.com",
       qps: readPositiveInt(env, "AMAP_QPS", 3),
