@@ -8,14 +8,11 @@
     "node": ">=22.19.0"
   },
   "scripts": {
-    "chat": "tsx src/index.ts",
     "web": "tsx src/server/index.ts",
-    "ask": "tsx src/index.ts --ask",
     "check:amap": "tsx src/scripts/check-amap.ts",
     "demo:map": "tsx src/scripts/demo-route-map.ts",
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.test.json",
     "build": "tsc",
-    "start": "node dist/index.js",
     "start:web": "node dist/server/index.js",
     "test": "node --import tsx --test tests/*.test.ts"
   },

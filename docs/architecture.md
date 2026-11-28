@@ -1,6 +1,6 @@
 # 奇迹行者后端架构
 
-奇迹行者在一个 Node.js 进程中运行。Express 与 CLI 共用 Pi SDK 旅行会话，Web 会话各有自己的对话和旅行工作区，整个 Web 应用共用高德客户端及其限流队列。
+奇迹行者在一个 Node.js 进程中运行，Web 端是唯一入口。Express 为每个 Web 会话创建 Pi SDK 旅行会话，各有自己的对话和旅行工作区，整个 Web 应用共用高德客户端及其限流队列。
 
 | 模块 | 职责 | 入口 |
 | --- | --- | --- |
@@ -14,7 +14,6 @@
 
 ```text
 src/
-├── index.ts           CLI
 ├── config.ts          环境变量与运行配置
 ├── agent/             Pi 会话、模型、提示词与每轮上下文
 ├── skills/            行程、景点、交通、住宿、餐饮、天气
@@ -54,7 +53,7 @@ src/
 | 层 | 位置 | 作用 |
 | --- | --- | --- |
 | 提示词 | `src/agent/system-prompt.ts` | 模型自己识别越界提问，按固定话术回复，不调用工具 |
-| 前置拦截 | `TravelSession.prompt`（CLI 与 Web 共用） | `detectOutOfScope` 命中时不把消息发给模型，直接返回固定回复 |
+| 前置拦截 | `TravelSession.prompt` | `detectOutOfScope` 命中时不把消息发给模型，直接返回固定回复 |
 | 工具兜底 | `amap_geocode`、`amap_search_poi`、`amap_weather` | 境外地名或台湾 adcode（`71` 开头）抛边界错误，要求模型停止重试 |
 
 支持范围文案、拒绝话术、越界名单都集中在 `src/utils/scope.ts`，提示词直接引用同一份常量，改边界只改这一处。判定追求高精度：「日本料理」「巴黎贝甜」「我去过东京」这类表达不拦，明确的目的地意图（去 X、N 日游、签证、X 的酒店）才拦，其余交给提示词判断。被拦截的一轮不写入 Pi 会话，Web 端单独记录并在刷新后按原顺序并回历史。

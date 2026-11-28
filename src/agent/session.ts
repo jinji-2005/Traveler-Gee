@@ -21,8 +21,6 @@ import { TRAVEL_AGENT_SYSTEM_PROMPT } from "./system-prompt.js";
 export interface CreateTravelSessionOptions {
   config?: AppConfig;
   providers?: TravelProviders;
-  /** 是否把会话持久化到 Pi 的 session 目录，默认内存态 */
-  persistSession?: boolean;
   /** 覆盖系统提示词，仅供实验对比使用 */
   systemPrompt?: string;
   /** 追加在系统提示词之后的段落，Web 服务层用它注入网页端输出约定 */
@@ -95,9 +93,7 @@ export async function createTravelSession(
   });
   await resourceLoader.reload();
 
-  const sessionManager = options.persistSession
-    ? SessionManager.create(config.projectRoot)
-    : SessionManager.inMemory(config.projectRoot);
+  const sessionManager = SessionManager.inMemory(config.projectRoot);
 
   const { session } = await createAgentSession({
     cwd: config.projectRoot,

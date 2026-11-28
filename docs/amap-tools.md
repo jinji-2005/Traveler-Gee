@@ -279,7 +279,7 @@
 
 行为：
 
-- 只有网页端挂这个工具（`createTravelSession({ extraTools })`）；CLI 不挂，避免在终端里问一个没人能点的表单。
+- 由 Web 服务层通过 `createTravelSession({ extraTools })` 挂载，不在默认工具集里。
 - 工具只做参数整形并返回一句 ack；Web 服务层监听 `tool_execution_start`，把参数整形成 `ask` 事件推给浏览器。
 - 调用后模型应停止本轮，等用户点选；用户提交后前端把答案拼成一条普通用户消息发回来。
 - 用户不点卡片、直接打字回复时，服务端在 `prompt()` 里清掉 `pendingAsk` 并推 `ask_clear`，前端把卡片标记为已关闭。

@@ -1077,3 +1077,12 @@ CLI 只能看文本，答辩演示需要地图、时间轴和多方案对比。�
   `demo.mp4` 升为 1600×1000 / 30fps；新增 `docs/assets/architecture.svg` 替换 ASCII 原理图；
   两处高德 Key 附上控制台申请地址；删除页脚课程说明，移除 `demo.gif`。
 - 验证：抽帧检查交互画面；动态 WebP 在 Chrome 中正常播放；`npm run typecheck`、`npm test` 通过。
+
+## 2026-11-28 移除 CLI 端
+
+- 背景：产品形态已经以 Web 为主，地图、时间轴、方案编辑和出发前确认都只在网页上有；CLI 只能看文本，不再维护。
+- 变更：删除 `src/index.ts`（REPL 与 `--ask` 单次问答）及 `package.json` 的 `chat` / `ask` / `start` 脚本；
+  `createTravelSession` 去掉只有 CLI 使用的 `persistSession` 选项，会话固定为内存态（Web 端行为不变）；
+  README、`AGENTS.md` 目录与提交 scope（`cli` 换成 `web`）、`docs/architecture.md`、`docs/amap-tools.md`、
+  架构图及相关代码注释同步去掉 CLI。系统提示词内容未改。
+- 验证：`npm run typecheck` 通过，`npm test` 全部通过；全仓 `grep` 除历史 dev-log 外无 CLI 入口残留。

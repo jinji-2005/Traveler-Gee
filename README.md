@@ -43,8 +43,6 @@ npm run check:amap     # 验证高德链路
 npm run web            # 打开 http://127.0.0.1:3000
 ```
 
-不想开浏览器？`npm run chat` 进入终端对话，`npm run ask -- "上海两日游，预算 2000"` 单次问答。
-
 ## 配置
 
 | 变量 | 必填 | 说明 |
@@ -58,7 +56,7 @@ npm run web            # 打开 http://127.0.0.1:3000
 
 ## 工作原理
 
-<img src="docs/assets/architecture.svg" alt="奇迹行者架构：浏览器 / CLI → Express → Agent Harness → Domain Skills → Providers / amap → 高德与大模型" />
+<img src="docs/assets/architecture.svg" alt="奇迹行者架构：浏览器 → Express → Agent Harness → Domain Skills → Providers / amap → 高德与大模型" />
 
 模型负责理解需求和编排，工具层只做参数校验和结果裁剪，高德协议细节全部收在 `src/amap/`，
 换地图供应商只需改这一层。详见 [架构说明](docs/architecture.md)。

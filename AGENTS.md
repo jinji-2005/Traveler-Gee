@@ -33,7 +33,6 @@ CS2106/
 ├── AGENTS.md              # 本文件：工程契约
 ├── README.md              # 快速开始
 ├── src/
-│   ├── index.ts           # CLI 入口（REPL / 单次问答）
 │   ├── config.ts          # 环境变量读取与校验
 │   ├── amap/              # 高德协议适配层（只关心 HTTP 与数据形态）
 │   │   ├── client.ts      # 请求、QPS 限流、重试、错误码
@@ -138,7 +137,7 @@ git diff --cached | grep -nE "(sk-[A-Za-z0-9]{16,}|ghp_[A-Za-z0-9]{20,}|github_p
 
 **type**：`feat` `fix` `docs` `refactor` `test` `chore` `perf` `build`
 
-**scope**：`agent` `amap` `tools` `cli` `config` `docs` `deps` `test`
+**scope**：`agent` `amap` `tools` `web` `config` `docs` `deps` `test`
 
 示例：
 

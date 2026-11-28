@@ -33,9 +33,6 @@
   <text class="s" x="62" y="276">对话 · 地图 · 时间轴</text>
   <text class="s" x="62" y="302">方案编辑与对比</text>
 
-  <rect class="box" x="40" y="560" width="220" height="96" rx="16"/>
-  <text class="h" x="62" y="598">终端 CLI</text>
-  <text class="s" x="62" y="628">npm run chat / ask</text>
 
   <!-- 服务层 -->
   <rect class="box" x="320" y="180" width="220" height="300" rx="16"/>
@@ -126,8 +123,6 @@
   <text class="lab" x="270" y="296">SSE</text>
   <path class="in" d="M540 220 H622"/>
   <text class="lab" x="550" y="210">prompt</text>
-  <path class="in" d="M260 608 H578 V290 H622" stroke-linejoin="round"/>
-  <text class="lab" x="306" y="598">复用同一套会话工厂</text>
   <path class="in" d="M540 440 H590 V575 H622" stroke-linejoin="round"/>
   <path class="in" d="M590 575 V715 H622" stroke-linejoin="round"/>
   <path class="in" d="M815 290 V322"/>

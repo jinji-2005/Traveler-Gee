@@ -47,7 +47,7 @@ export function normalizeAskQuestions(raw: unknown): AskQuestion[] {
  * 做成可点选的选项卡，用户点选或自己填空后作为下一条消息发回来。
  *
  * 工具本身只做参数整形；具体怎么展示由 Web 服务层监听 tool_execution_start 决定，
- * CLI 不挂这个工具，避免模型在终端里问一个没人能点的表单。
+ * 由 Web 服务层通过 extraTools 挂载，没有选项卡界面的调用方不挂。
  */
 export function createAskUserTool() {
   return defineTool({
