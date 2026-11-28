@@ -440,138 +440,205 @@ button {
   max-width: 100%;
 }
 
-.msg-tools {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.tool-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 11px;
-  color: var(--muted);
+/* 收起时保留一个紧凑的进度预览，展开后继续使用原有明细。 */
+.trace {
+  flex: none;
+  min-width: 0;
   border: 1px solid var(--line);
-  background: var(--paper);
-  border-radius: 999px;
-  padding: 3px 10px 3px 7px;
-  max-width: 100%;
-}
-
-.tool-chip .spin {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  border: 1.5px solid var(--accent);
-  border-top-color: transparent;
-  animation: spin 0.7s linear infinite;
-}
-
-.tool-chip.is-done .spin {
-  border: none;
-  background: var(--teal);
-  animation: none;
-}
-
-.tool-chip.is-error .spin {
-  border: none;
-  background: var(--accent);
-  animation: none;
-}
-
-.tool-chip.is-done {
-  color: var(--teal);
-  border-color: rgba(47, 111, 104, 0.35);
-}
-
-.tool-chip.is-error {
-  color: var(--accent-deep);
-  border-color: rgba(184, 72, 47, 0.4);
-}
-
-.tool-detail {
+  border-radius: 10px;
+  background: rgba(255, 253, 248, 0.7);
   color: var(--muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  max-width: 220px;
-}
-
-@keyframes spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
-.thinking {
   font-size: 12px;
-  color: var(--muted);
-  font-style: italic;
-  border-left: 2px solid var(--line);
-  padding-left: 8px;
-  max-height: 90px;
-  overflow: hidden;
 }
 
-/* 回答结束后收起的「思考过程」：默认一行，点开再看细节 */
+.trace.is-running:not([open]) {
+  border-color: rgba(47, 111, 104, 0.22);
+  background: linear-gradient(105deg, rgba(47, 111, 104, 0.065), transparent 78%), var(--card);
+}
+
 .trace-toggle {
-  display: inline-flex;
+  display: grid;
+  grid-template-columns: 12px minmax(0, 1fr) max-content 12px;
   align-items: center;
-  gap: 6px;
-  border: none;
-  background: none;
-  padding: 2px 4px 2px 0;
-  color: var(--muted);
-  font-size: 11.5px;
-  border-radius: 6px;
+  gap: 4px 8px;
+  padding: 8px 11px;
+  border-radius: 9px;
+  cursor: pointer;
+  list-style: none;
 }
 
-.trace-toggle:hover {
-  color: var(--ink);
+.trace-toggle::-webkit-details-marker {
+  display: none;
 }
 
-.trace-toggle:focus-visible {
+.trace-toggle:hover .trace-title,
+.trace-toggle:hover .trace-chevron {
+  color: var(--teal);
+}
+
+.trace-toggle:focus-visible,
+.trace-body:focus-visible {
   outline: 2px solid var(--teal);
-  outline-offset: 2px;
+  outline-offset: -2px;
 }
 
 .trace-dot {
+  justify-self: center;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--line-strong);
+}
+
+.trace.is-running .trace-dot {
+  background: var(--teal);
+  box-shadow: 0 0 0 3px rgba(47, 111, 104, 0.13);
+  animation: pulse 1.6s ease-in-out infinite;
+}
+
+.trace-title {
+  color: var(--ink);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.trace-preview {
+  grid-column: 2 / -1;
+  grid-row: 2;
+  max-height: 38px;
+  overflow: hidden;
+  margin-left: -8px;
+  padding-left: 7px;
+  border-left: 1px solid rgba(47, 111, 104, 0.2);
+  line-height: 19px;
+}
+
+.trace[open] .trace-preview {
+  display: none;
+}
+
+.trace-preview-flow {
+  display: block;
+  transition: translate 0.2s ease-out;
+}
+
+.trace-preview-line {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+.trace-preview-line.is-tool {
+  color: var(--teal);
+  font-weight: 550;
+}
+
+.trace-preview.is-overflowing {
+  mask-image: linear-gradient(to bottom, transparent, #000 12px);
+}
+
+.trace-meta {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.trace-chevron {
+  grid-column: 4;
+  grid-row: 1;
+  justify-self: center;
+  width: 7px;
+  height: 7px;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: translateY(-2px) rotate(45deg);
+  transition: transform 0.18s ease;
+}
+
+.trace[open] .trace-chevron {
+  transform: translateY(2px) rotate(225deg);
+}
+
+.trace-body {
+  margin: 0;
+  padding: 4px 10px 6px;
+  border-top: 1px solid var(--line);
+  border-radius: 0 0 11px 11px;
+  list-style: none;
+  max-height: min(250px, 30dvh);
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
+}
+
+.trace-body:empty {
+  display: none;
+}
+
+.trace-entry + .trace-entry {
+  border-top: 1px solid var(--line);
+}
+
+.trace-thinking,
+.trace-narration {
+  padding: 6px 2px;
+  overflow-wrap: anywhere;
+}
+
+.trace-thinking {
+  white-space: pre-line;
+}
+
+.trace-narration .md {
+  color: inherit;
+  font-size: inherit;
+}
+
+.trace-tool {
+  display: grid;
+  grid-template-columns: 12px fit-content(42%) minmax(0, 1fr) max-content;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 2px;
+}
+
+.trace-tool-state {
+  display: grid;
+  place-items: center;
+  font-weight: 700;
+}
+
+.trace-tool[data-status="running"] .trace-tool-state::before {
+  content: "";
   width: 6px;
   height: 6px;
   border-radius: 50%;
   background: var(--teal);
-  opacity: 0.55;
+  animation: pulse 1.6s ease-in-out infinite;
 }
 
-.trace-chevron {
-  font-size: 13px;
-  line-height: 1;
-  transition: transform 0.18s ease;
+.trace-tool[data-status="done"] .trace-tool-state {
+  color: var(--teal);
 }
 
-.trace.is-open .trace-chevron {
-  transform: rotate(90deg);
+.trace-tool[data-status="error"] :is(.trace-tool-state, .trace-tool-meta) {
+  color: var(--accent-deep);
 }
 
-.trace-body {
-  padding: 6px 0 0 10px;
-  margin-left: 2px;
-  border-left: 1px solid var(--line);
+.trace-tool-label,
+.trace-tool-detail {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.trace-body:not([hidden]) {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
+.trace-tool-label {
+  color: var(--ink);
 }
 
-/* 折进去的是「过程」，视觉上比最终回答更轻 */
-.trace-body .assistant-card {
-  box-shadow: none;
-  background: transparent;
-  padding-left: 0;
-  padding-right: 0;
+.trace-tool-meta {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 
 .notice {
