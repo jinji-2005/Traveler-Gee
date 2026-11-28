@@ -1,148 +1,160 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 900" width="1600" height="900" role="img" aria-label="奇迹行者系统架构图">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 800" width="1600" height="800" role="img" aria-label="奇迹行者系统架构图">
   <defs>
     <style>
       text { font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", sans-serif; fill: #23201C; }
-      .h { font-size: 21px; font-weight: 600; }
-      .s { font-size: 15px; fill: #6F675C; }
-      .xs { font-size: 13px; fill: #8A8173; letter-spacing: 0.06em; }
-      .chip { font-size: 15px; font-weight: 500; }
-      .lab { font-size: 13.5px; fill: #8A8173; }
-      .box { fill: #FFFDF8; stroke: #DDD2BF; stroke-width: 1.5; }
-      .ext { fill: #FBEDE4; stroke: #E7B9A0; stroke-width: 1.5; }
-      .in { stroke: #6F675C; stroke-width: 2; fill: none; marker-end: url(#a); }
-      .out { stroke: #D9663A; stroke-width: 2; fill: none; stroke-dasharray: 7 6; marker-end: url(#b); }
+      .t { font-size: 22px; font-weight: 600; }
+      .t2 { font-size: 19px; font-weight: 600; }
+      .s { font-size: 14.5px; fill: #7A7267; }
+      .cap { font-size: 12.5px; fill: #9A9083; letter-spacing: 0.14em; font-weight: 600; }
+      .chip { font-size: 14px; fill: #2F6F68; font-weight: 500; }
+      .lab { font-size: 13px; fill: #8A8173; }
+      .card { fill: #FFFDF9; stroke: #E4DACA; stroke-width: 1.2; }
+      .ext { fill: #FCF1EA; stroke: #EBC7B2; stroke-width: 1.2; }
+      .in { stroke: #8A8173; stroke-width: 1.8; fill: none; marker-end: url(#a); }
+      .out { stroke: #D9663A; stroke-width: 1.8; fill: none; stroke-dasharray: 6 6; marker-end: url(#b); }
     </style>
-    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 Z" fill="#6F675C"/></marker>
-    <marker id="b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 Z" fill="#D9663A"/></marker>
+    <filter id="sh" x="-10%" y="-10%" width="120%" height="130%">
+      <feDropShadow dx="0" dy="3" stdDeviation="6" flood-color="#5A4632" flood-opacity="0.08"/>
+    </filter>
+    <marker id="a" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M1 1 L9 5 L1 9" fill="none" stroke="#8A8173" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></marker>
+    <marker id="b" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M1 1 L9 5 L1 9" fill="none" stroke="#D9663A" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></marker>
   </defs>
 
-  <rect width="1600" height="900" rx="28" fill="#F6F1E7"/>
+  <rect width="1600" height="800" rx="28" fill="#F6F1E7"/>
 
-  <!-- 列标题 -->
-  <text class="xs" x="40" y="88">CLIENT</text>
-    <text class="xs" x="1300" y="88">EXTERNAL</text>
+  <!-- 分栏标题 -->
+  <text class="cap" x="40" y="72">CLIENT</text>
+  <text class="cap" x="330" y="72">SERVER · NODE.JS</text>
+  <text class="cap" x="1290" y="72">EXTERNAL</text>
 
-  <!-- 进程框 -->
-  <rect x="296" y="110" width="964" height="680" rx="22" fill="#EFE7D8" stroke="#D3C6AE" stroke-width="1.5" stroke-dasharray="2 5"/>
-  <text class="xs" x="320" y="88">SERVER · 单个 NODE.JS 进程</text>
+  <!-- 服务端进程底板 -->
+  <rect x="306" y="96" width="908" height="604" rx="26" fill="#EFE8DA"/>
+  <rect x="566" y="120" width="438" height="556" rx="20" fill="#E8DFCD" opacity="0.55"/>
+  <text class="cap" x="590" y="150">AGENT CORE</text>
 
-  <!-- 客户端 -->
-  <rect class="box" x="40" y="180" width="220" height="150" rx="16"/>
-  <text class="h" x="62" y="218">Web 单页</text>
-  <text class="s" x="62" y="246">原生 HTML / CSS / JS</text>
-  <text class="s" x="62" y="276">对话 · 地图 · 时间轴</text>
-  <text class="s" x="62" y="302">方案编辑与对比</text>
+  <!-- 浏览器 -->
+  <g filter="url(#sh)">
+    <rect class="card" x="40" y="250" width="226" height="300" rx="18"/>
+  </g>
+  <circle cx="68" cy="286" r="6" fill="#D9663A"/>
+  <text class="t" x="84" y="294">浏览器</text>
+  <text class="s" x="64" y="330">原生 HTML / CSS / JS</text>
+  <line x1="64" y1="352" x2="242" y2="352" stroke="#EEE6D8"/>
+  <text class="s" x="64" y="384">对话 · 出发前确认</text>
+  <text class="s" x="64" y="412">地图 · 逐段路线</text>
+  <text class="s" x="64" y="440">方案编辑与对比</text>
+  <rect x="64" y="478" width="148" height="30" rx="15" fill="#FCF1EA" stroke="#EBC7B2"/>
+  <text class="lab" x="138" y="498" text-anchor="middle" style="fill:#B8482F">地图 · 高德 JS API</text>
 
-
-  <!-- 服务层 -->
-  <rect class="box" x="320" y="180" width="220" height="300" rx="16"/>
-  <text class="h" x="342" y="218">Express</text>
-  <text class="s" x="342" y="246">src/server</text>
+  <!-- Express -->
+  <g filter="url(#sh)">
+    <rect class="card" x="330" y="170" width="200" height="460" rx="18"/>
+  </g>
+  <circle cx="358" cy="206" r="6" fill="#6F675C"/>
+  <text class="t" x="374" y="214">Express</text>
+  <text class="s" x="354" y="248">src/server</text>
+  <line x1="354" y1="270" x2="506" y2="270" stroke="#EEE6D8"/>
   <g class="s">
-    <text x="342" y="296">REST 接口</text>
-    <text x="342" y="330">SSE 流式事件</text>
-    <text x="342" y="364">停止回合</text>
-    <text x="342" y="398">方案编辑校验</text>
-    <text x="342" y="432">ZIP 导出</text>
+    <text x="354" y="304">REST 接口</text>
+    <text x="354" y="336">SSE 事件流</text>
+    <text x="354" y="368">会话管理</text>
+    <text x="354" y="400">方案编辑校验</text>
+    <text x="354" y="432">ZIP 导出</text>
   </g>
 
-  <!-- Harness -->
-  <rect class="box" x="630" y="150" width="370" height="140" rx="16"/>
-  <rect x="630" y="150" width="6" height="140" rx="3" fill="#D9663A"/>
-  <text class="h" x="656" y="190">Agent Harness</text>
-  <text class="s" x="822" y="190">Pi SDK 进程内嵌</text>
-  <text class="s" x="656" y="226">会话生命周期 · 系统提示词</text>
-  <text class="s" x="656" y="254">每轮注入工作区上下文 · 能力边界拦截</text>
+  <!-- Agent Harness -->
+  <g filter="url(#sh)">
+    <rect class="card" x="590" y="170" width="390" height="112" rx="18"/>
+  </g>
+  <circle cx="618" cy="206" r="6" fill="#D9663A"/>
+  <text class="t2" x="634" y="213">Agent Harness</text>
+  <text class="lab" x="958" y="213" text-anchor="end">Pi SDK 进程内嵌</text>
+  <text class="s" x="614" y="248">会话 · 系统提示词 · 工作区上下文</text>
 
-  <!-- Skills -->
-  <rect class="box" x="630" y="330" width="370" height="150" rx="16"/>
-  <rect x="630" y="330" width="6" height="150" rx="3" fill="#2F6F68"/>
-  <text class="h" x="656" y="368">Domain Skills</text>
-  <text class="s" x="808" y="368">6 个技能 · 15 个工具</text>
+  <!-- Domain Skills -->
+  <g filter="url(#sh)">
+    <rect class="card" x="590" y="322" width="390" height="148" rx="18"/>
+  </g>
+  <circle cx="618" cy="358" r="6" fill="#2F6F68"/>
+  <text class="t2" x="634" y="365">Domain Skills</text>
+  <text class="lab" x="958" y="365" text-anchor="end">6 个技能 · 15 个工具</text>
   <g>
-    <rect x="656" y="390" width="96" height="34" rx="17" fill="#E6EFEC"/><text class="chip" x="704" y="412" text-anchor="middle">目的地</text>
-    <rect x="764" y="390" width="96" height="34" rx="17" fill="#E6EFEC"/><text class="chip" x="812" y="412" text-anchor="middle">行程</text>
-    <rect x="872" y="390" width="96" height="34" rx="17" fill="#E6EFEC"/><text class="chip" x="920" y="412" text-anchor="middle">交通</text>
-    <rect x="656" y="432" width="96" height="34" rx="17" fill="#E6EFEC"/><text class="chip" x="704" y="454" text-anchor="middle">住宿</text>
-    <rect x="764" y="432" width="96" height="34" rx="17" fill="#E6EFEC"/><text class="chip" x="812" y="454" text-anchor="middle">餐饮</text>
-    <rect x="872" y="432" width="96" height="34" rx="17" fill="#E6EFEC"/><text class="chip" x="920" y="454" text-anchor="middle">天气</text>
+    <rect x="614" y="386" width="106" height="30" rx="15" fill="#E4EEEA"/><text class="chip" x="667" y="406" text-anchor="middle">目的地</text>
+    <rect x="732" y="386" width="106" height="30" rx="15" fill="#E4EEEA"/><text class="chip" x="785" y="406" text-anchor="middle">行程</text>
+    <rect x="850" y="386" width="106" height="30" rx="15" fill="#E4EEEA"/><text class="chip" x="903" y="406" text-anchor="middle">交通</text>
+    <rect x="614" y="424" width="106" height="30" rx="15" fill="#E4EEEA"/><text class="chip" x="667" y="444" text-anchor="middle">住宿</text>
+    <rect x="732" y="424" width="106" height="30" rx="15" fill="#E4EEEA"/><text class="chip" x="785" y="444" text-anchor="middle">餐饮</text>
+    <rect x="850" y="424" width="106" height="30" rx="15" fill="#E4EEEA"/><text class="chip" x="903" y="444" text-anchor="middle">天气</text>
   </g>
 
-  <!-- Workspace / Planning -->
-  <rect class="box" x="630" y="520" width="175" height="110" rx="16"/>
-  <text class="h" x="650" y="556">Workspace</text>
-  <text class="s" x="650" y="584">需求 · 候选</text>
-  <text class="s" x="650" y="608">多版本方案</text>
+  <!-- Workspace / Planning / Render -->
+  <g filter="url(#sh)">
+    <rect class="card" x="590" y="510" width="120" height="120" rx="16"/>
+    <rect class="card" x="725" y="510" width="120" height="120" rx="16"/>
+    <rect class="card" x="860" y="510" width="120" height="120" rx="16"/>
+  </g>
+  <text class="t2" x="650" y="550" text-anchor="middle" style="font-size:17px">Workspace</text>
+  <text class="s" x="650" y="580" text-anchor="middle">需求 · 候选</text>
+  <text class="s" x="650" y="604" text-anchor="middle">多版本方案</text>
+  <text class="t2" x="785" y="550" text-anchor="middle" style="font-size:17px">Planning</text>
+  <text class="s" x="785" y="580" text-anchor="middle">交通核验</text>
+  <text class="s" x="785" y="604" text-anchor="middle">冲突 · 排序</text>
+  <text class="t2" x="920" y="550" text-anchor="middle" style="font-size:17px">Render</text>
+  <text class="s" x="920" y="580" text-anchor="middle">路线投影</text>
+  <text class="s" x="920" y="604" text-anchor="middle">PNG 合成</text>
 
-  <rect class="box" x="825" y="520" width="175" height="110" rx="16"/>
-  <text class="h" x="845" y="556">Planning</text>
-  <text class="s" x="845" y="584">交通核验 · 冲突</text>
-  <text class="s" x="845" y="608">顺序优化</text>
-
-  <!-- Render -->
-  <rect class="box" x="630" y="670" width="370" height="90" rx="16"/>
-  <text class="h" x="656" y="706">Render</text>
-  <text class="s" x="656" y="736">折线投影 · SVG 叠加 · Sharp 合成 PNG</text>
-
-  <!-- Providers + amap -->
-  <rect class="box" x="1040" y="330" width="190" height="430" rx="16"/>
-  <rect x="1040" y="330" width="6" height="430" rx="3" fill="#A9762A"/>
-  <text class="h" x="1064" y="368">Providers</text>
-  <text class="s" x="1064" y="394">地点 / 路线 / 天气</text>
-  <line x1="1062" y1="420" x2="1208" y2="420" stroke="#E6DCCB" stroke-width="1.5"/>
-  <text class="h" x="1064" y="458">amap/</text>
+  <!-- 高德适配层 -->
+  <g filter="url(#sh)">
+    <rect class="card" x="1040" y="322" width="150" height="308" rx="18"/>
+  </g>
+  <circle cx="1066" cy="358" r="6" fill="#A9762A"/>
+  <text class="t2" x="1082" y="365">amap/</text>
+  <text class="s" x="1064" y="394">数据适配层</text>
+  <line x1="1064" y1="414" x2="1166" y2="414" stroke="#EEE6D8"/>
   <g class="s">
-    <text x="1064" y="496">3 QPS 串行队列</text>
-    <text x="1064" y="526">超时 · 指数退避</text>
-    <text x="1064" y="556">AmapError</text>
-    <text x="1064" y="580">+ infocode</text>
-    <text x="1064" y="610">脏数据归一化</text>
-    <text x="1064" y="640">GCJ-02 坐标</text>
+    <text x="1064" y="446">3 QPS 限流</text>
+    <text x="1064" y="476">超时与重试</text>
+    <text x="1064" y="506">错误码归一</text>
+    <text x="1064" y="536">数据清洗</text>
+    <text x="1064" y="566">GCJ-02</text>
   </g>
 
   <!-- 外部服务 -->
-  <rect class="ext" x="1300" y="150" width="260" height="140" rx="16"/>
-  <text class="h" x="1322" y="190">大模型</text>
-  <text class="s" x="1322" y="226">OpenAI 兼容网关</text>
-  <text class="s" x="1322" y="254">或 Pi 已登录模型</text>
+  <g filter="url(#sh)">
+    <rect class="ext" x="1290" y="170" width="270" height="112" rx="18"/>
+    <rect class="ext" x="1290" y="400" width="270" height="140" rx="18"/>
+  </g>
+  <text class="t" x="1314" y="214">大模型</text>
+  <text class="s" x="1314" y="248">OpenAI 兼容网关 / Pi 登录模型</text>
+  <text class="t" x="1314" y="444">高德 Web 服务</text>
+  <text class="s" x="1314" y="478">地点 · 周边 · 详情</text>
+  <text class="s" x="1314" y="506">驾车 · 步行 · 骑行 · 公交 · 天气</text>
 
-  <rect class="ext" x="1300" y="400" width="260" height="170" rx="16"/>
-  <text class="h" x="1322" y="440">高德 Web 服务</text>
-  <text class="s" x="1322" y="476">POI · 周边 · 详情</text>
-  <text class="s" x="1322" y="504">驾车 / 步行 / 骑行 / 公交</text>
-  <text class="s" x="1322" y="532">天气 · 静态地图</text>
+  <!-- 连线：全部为直线 -->
+  <path class="in" d="M268 388 H322"/>
+  <path class="in" d="M322 412 H274"/>
+  <text class="lab" x="276" y="378">HTTP</text>
+  <text class="lab" x="282" y="434">SSE</text>
 
-  <rect class="ext" x="1300" y="660" width="260" height="100" rx="16"/>
-  <text class="h" x="1322" y="700">高德 JS API</text>
-  <text class="s" x="1322" y="730">浏览器端交互地图</text>
+  <path class="in" d="M532 226 H582"/>
+  <text class="lab" x="537" y="214">prompt</text>
+  <path class="in" d="M532 570 H582"/>
+  <text class="lab" x="538" y="558">编辑</text>
 
-  <!-- 进程内调用 -->
-  <path class="in" d="M260 255 H312"/>
-  <path class="in" d="M312 275 H268" marker-end="url(#a)"/>
-  <text class="lab" x="268" y="246">HTTP</text>
-  <text class="lab" x="270" y="296">SSE</text>
-  <path class="in" d="M540 220 H622"/>
-  <text class="lab" x="550" y="210">prompt</text>
-  <path class="in" d="M540 440 H590 V575 H622" stroke-linejoin="round"/>
-  <path class="in" d="M590 575 V715 H622" stroke-linejoin="round"/>
-  <path class="in" d="M815 290 V322"/>
-  <path class="in" d="M717 480 V512"/>
-  <path class="in" d="M912 480 V512"/>
-  <path class="in" d="M805 575 H817"/>
-  <path class="in" d="M1000 405 H1032"/>
-  <path class="in" d="M1000 575 H1032"/>
-  <path class="in" d="M1000 715 H1032"/>
+  <path class="in" d="M785 284 V314"/>
+  <path class="in" d="M785 472 V502"/>
 
-  <!-- 外部 HTTP -->
-  <path class="out" d="M1000 220 H1292"/>
-  <path class="out" d="M1230 485 H1292"/>
-  <path class="out" d="M40 300 H22 V826 H1430 V768" stroke-linejoin="round"/>
+  <path class="in" d="M982 396 H1032"/>
+  <path class="in" d="M982 570 H1032"/>
+
+  <path class="out" d="M982 226 H1282"/>
+  <path class="out" d="M1192 470 H1282"/>
 
   <!-- 图例 -->
-  <g transform="translate(1180 860)">
-    <line x1="0" y1="0" x2="36" y2="0" stroke="#6F675C" stroke-width="2"/>
-    <text class="lab" x="46" y="5">进程内调用</text>
-    <line x1="150" y1="0" x2="186" y2="0" stroke="#D9663A" stroke-width="2" stroke-dasharray="7 6"/>
-    <text class="lab" x="196" y="5">外部 HTTP</text>
+  <g transform="translate(1238 752)">
+    <line x1="0" y1="0" x2="32" y2="0" stroke="#8A8173" stroke-width="1.8"/>
+    <text class="lab" x="42" y="4.5">进程内调用</text>
+    <line x1="150" y1="0" x2="182" y2="0" stroke="#D9663A" stroke-width="1.8" stroke-dasharray="6 6"/>
+    <text class="lab" x="192" y="4.5">外部 HTTP</text>
   </g>
 </svg>
