@@ -136,3 +136,40 @@ test("共享高德客户端为每轮单独扣减请求预算", async () => {
   })));
   assert.equal(client.getRequestCount(), 2);
 });
+
+test("高德请求串行执行，限流间隔从发出时算起", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  const starts: number[] = [];
+  let releaseFirst = () => {};
+  const firstResponse = new Promise<void>((resolve) => { releaseFirst = resolve; });
+  const flushQueue = () => new Promise<void>((resolve) => setImmediate(resolve));
+  const client = new AmapClient({
+    key: "test", qps: 10,
+    fetchImpl: async () => {
+      starts.push(now);
+      if (starts.length === 1) await firstResponse;
+      return Response.json({ status: "1", geocodes: [] });
+    },
+  });
+
+  const requests = [client.geocode("甲"), client.geocode("乙"), client.geocode("丙")];
+  await flushQueue();
+  now = 125;
+  t.mock.timers.tick(125);
+  await flushQueue();
+  assert.deepEqual(starts, [0]);
+
+  releaseFirst();
+  await flushQueue();
+  assert.deepEqual(starts, [0, 125]);
+  now = 224;
+  t.mock.timers.tick(99);
+  await flushQueue();
+  assert.deepEqual(starts, [0, 125]);
+  now = 225;
+  t.mock.timers.tick(1);
+  await Promise.all(requests);
+  assert.deepEqual(starts, [0, 125, 225]);
+});

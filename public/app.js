@@ -110,6 +110,10 @@ async function init() {
     return;
   }
 
+  // 地图脚本和会话请求相互独立，可以同时加载。
+  void loadMapEngine().then(() => {
+    if (state.sessionId && state.mapMode === "amap") renderMap();
+  });
   const querySession = new URLSearchParams(location.search).get("session");
   const storedSession = querySession || readStoredSession();
   const resumed = storedSession ? await tryResume(storedSession) : false;
@@ -117,7 +121,6 @@ async function init() {
     if (querySession) history.replaceState(null, "", location.pathname);
     await createSession();
   }
-  loadMapEngine().then(() => renderMap());
 }
 
 /** 刷新页面时尝试接回原会话；服务端重启后 404，就退回新建 */
@@ -334,6 +337,7 @@ function handleEvent(event) {
       }
       break;
     case "plan_selected":
+      if (state.activePlanId === event.planId) break;
       state.activePlanId = event.planId;
       renderPlans();
       renderMap();
@@ -425,24 +429,28 @@ function resumeTurn(turnId) {
 function beginAssistant() {
   finishAssistant(true);
   if (state.turn) state.turn.thinking = null;
-  state.current = { wrap: null, body: null, text: "" };
+  state.current = { wrap: null, body: null, text: "", frame: null };
 }
 
 function appendDelta(text) {
   if (!state.current) beginAssistant();
   const current = state.current;
   if (state.turn) state.turn.thinking = null;
-  const follow = els.log.scrollHeight - els.log.scrollTop - els.log.clientHeight < 48;
   current.text += text;
+  if (current.frame !== null || (!current.body && !current.text.trim())) return;
+  const follow = isChatAtBottom();
   if (!current.body) {
-    if (!current.text.trim()) return;
     current.body = el("div", "md");
     current.body.dataset.streaming = "1";
     current.wrap = assistantMessage(current.body);
     els.log.append(current.wrap);
   }
-  current.body.textContent = current.text;
-  if (follow) scrollToBottom();
+  current.frame = requestAnimationFrame(() => {
+    current.frame = null;
+    if (state.current !== current) return;
+    current.body.textContent = current.text;
+    if (follow) els.log.scrollTop = els.log.scrollHeight;
+  });
 }
 
 function appendThinking(text) {
@@ -476,8 +484,10 @@ function finishAssistant(intermediate = false) {
   state.current = null;
   if (!current?.body) return;
 
+  const follow = !intermediate && isChatAtBottom();
   delete current.body.dataset.streaming;
   current.body.innerHTML = renderMarkdown(current.text);
+  if (follow) scrollToBottom();
   if (intermediate) {
     const turn = beginTurn();
     queueTraceScroll(turn);
@@ -775,6 +785,10 @@ function scrollToBottom() {
   requestAnimationFrame(() => {
     els.log.scrollTop = els.log.scrollHeight;
   });
+}
+
+function isChatAtBottom() {
+  return els.log.scrollHeight - els.log.scrollTop - els.log.clientHeight < 48;
 }
 
 /* ---------------- 发送 ---------------- */
@@ -1221,7 +1235,7 @@ function renderDaySwitch(plan) {
 
 /** 当前这一天的路线概览；数据还没算好时返回加载提示 */
 function renderDayRoute(view, dayIndex) {
-  const data = state.legsCache.get(`${view.id}:${view.revision}`);
+  const data = getPlanLegs(view);
   const legs = data?.days[dayIndex]?.legs;
   const wrap = el("div", "day-route");
   const stops = indexStops(view);
@@ -1456,7 +1470,7 @@ function renderStopReadonly(plan, stop, index, dayIndex, conflict) {
 function findLegTo(stopId) {
   const plan = getActivePlan();
   if (!plan) return null;
-  const data = state.legsCache.get(`${plan.id}:${plan.revision}`);
+  const data = getPlanLegs(plan);
   for (const day of data?.days ?? []) {
     for (const leg of day.legs) if (leg.toStopId === stopId) return leg;
   }
@@ -2523,12 +2537,16 @@ const TRANSPORT_OPTIONS = [
   ["railway", "高铁/火车"],
 ];
 
+function getPlanLegs(plan) {
+  return plan.routes ?? state.legsCache.get(`${plan.id}:${plan.revision}`);
+}
+
 function renderLegend(plan) {
   els.mapLegend.innerHTML = "";
   if (!plan || plan.days.length === 0) return;
 
   // 只列出当前方案实际出现的交通方式；打车与自驾同色，合并成一项
-  const legs = state.legsCache.get(`${plan.id}:${plan.revision}`);
+  const legs = getPlanLegs(plan);
   const seen = new Set();
   for (const day of legs?.days ?? []) {
     for (const leg of day.legs) {
@@ -2684,24 +2702,29 @@ function renderAmap(plan) {
   for (const cachedKey of [...state.legsCache.keys()]) {
     if (cachedKey.startsWith(`${plan.id}:`) && cachedKey !== key) state.legsCache.delete(cachedKey);
   }
-  const cached = state.legsCache.get(key);
-  if (cached) {
-    drawLegs(map, plan, cached);
-    els.mapNote.textContent = legsNote(cached);
+  const legs = getPlanLegs(plan);
+  if (legs) {
+    drawLegs(map, plan, legs);
+    els.mapNote.textContent = legsNote(legs);
   } else if (!state.legsLoading.has(key)) {
+    const sessionId = state.sessionId;
     state.legsLoading.add(key);
     els.mapNote.textContent = "正在规划每段路线（地铁会查询进出站口，可能需要十几秒）…";
-    fetchJson(`/api/sessions/${state.sessionId}/plans/${plan.id}/legs`)
+    fetchJson(`/api/sessions/${sessionId}/plans/${plan.id}/legs`)
       .then((data) => {
+        if (state.sessionId !== sessionId || data.revision !== plan.revision) return;
         state.legsCache.set(key, data);
         const current = getActivePlan();
-        if (current && current.id === plan.id && current.revision === plan.revision) {
+        if (current?.id === plan.id && current.revision === plan.revision && !current.routes) {
           renderAmap(current);
           if (!state.editingPlanId) renderPlans();
         }
       })
       .catch(() => {
-        els.mapNote.textContent = "路线生成失败";
+        const current = getActivePlan();
+        if (state.sessionId === sessionId && current?.id === plan.id && current.revision === plan.revision && !current.routes) {
+          els.mapNote.textContent = "路线生成失败";
+        }
       })
       .finally(() => state.legsLoading.delete(key));
   }
@@ -3476,7 +3499,7 @@ function renderSvgMap(plan) {
     node.addEventListener("click", () => selectStop(node.dataset.stopId));
   });
   setupSvgPanZoom(els.mapStage.querySelector(".fallback-map"));
-  renderLegend(plan);
+  renderLegend(null);
 }
 
 /** 给没有 JS API 时的 SVG 示意图加上拖拽与缩放 */

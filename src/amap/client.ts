@@ -94,9 +94,9 @@ export class AmapClient {
   private readonly minIntervalMs: number;
   private readonly fetchImpl: typeof fetch;
 
-  /** 所有请求串行排队，保证不超过 QPS 限制 */
+  /** 请求串行执行，按相邻请求的发出时间限流。 */
   private tail: Promise<void> = Promise.resolve();
-  private lastRequestAt = 0;
+  private lastRequestStartedAt = -Infinity;
   private requestCount = 0;
 
   /** 已发出的请求次数，包含重试。 */
@@ -121,14 +121,11 @@ export class AmapClient {
       return Promise.reject(new AmapError("本轮高德请求达到上限，请复用已有结果或在下一轮继续", "LOCAL_TURN_LIMIT"));
     }
     const result = this.tail.then(async () => {
-      const wait = this.minIntervalMs - (Date.now() - this.lastRequestAt);
-      if (wait > 0) await sleep(wait);
-      try {
-        this.requestCount += 1;
-        return await task();
-      } finally {
-        this.lastRequestAt = Date.now();
-      }
+      const wait = this.minIntervalMs - (performance.now() - this.lastRequestStartedAt);
+      if (wait > 0) await sleep(Math.ceil(wait));
+      this.lastRequestStartedAt = performance.now();
+      this.requestCount += 1;
+      return task();
     });
     this.tail = result.then(
       () => undefined,
