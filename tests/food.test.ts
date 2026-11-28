@@ -63,7 +63,7 @@ test("selectFoodCandidates 过滤低分、超预算、饭点关门和过远的�
   assert.ok(selection.warnings.some((warning) => warning.includes("过滤")));
 });
 
-test("selectFoodCandidates 支持人均区间，过滤低于下限的店", () => {
+test("selectFoodCandidates 支持人均区间，过滤低于下限和无报价的店", () => {
   const selection = selectFoodCandidates(
     [
       poi({ id: "cheap", name: "便宜", rating: 4.7, costYuan: 33, openTime: "10:00-22:00" }),
@@ -78,8 +78,22 @@ test("selectFoodCandidates 支持人均区间，过滤低于下限的店", () =>
 
   assert.deepEqual(
     selection.candidates.map((candidate) => candidate.poi.name).sort(),
-    ["一百一十九", "一百零一", "人均未知"],
+    ["一百一十九", "一百零一"],
   );
+});
+
+test("searchFood 区间内没有结果时返回空并提示放宽", async () => {
+  const { provider } = providerWith({ around: [[], []] });
+  const result = await searchFood(provider, {
+    location: CENTER,
+    city: "上海",
+    cuisine: "本帮菜",
+    budgetMin: 200,
+    budgetPerPerson: 299,
+  });
+
+  assert.equal(result.count, 0);
+  assert.ok(result.warnings.some((warning) => warning.includes("没有符合条件")));
 });
 
 test("searchFood 下限高于上限时给出明确报错", async () => {

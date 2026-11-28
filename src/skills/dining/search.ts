@@ -128,6 +128,8 @@ export function selectFoodCandidates(
     if (distance > options.radiusMeters) continue;
     const covered = coversMealTime(poi.openTime, options.mealTime);
     if (covered === false) continue;
+    // 设了下限时必须确认报价，否则无法证明它落在区间内；只设上限时仍保留无报价店并标注
+    if (options.budgetMin !== undefined && poi.costYuan === undefined) continue;
     if (
       options.budgetMin !== undefined &&
       poi.costYuan !== undefined &&
@@ -362,6 +364,12 @@ export async function searchFood(
     mealTimeCovered: candidate.mealTimeCovered,
     note: buildNote(candidate),
   }));
+
+  if (candidates.length === 0) {
+    warnings.push(
+      "当前预算区间 / 半径 / 菜系下没有符合条件的餐厅；可放宽预算、扩大半径或换菜系，不建议用低分店凑数。",
+    );
+  }
 
   return {
     query: {
