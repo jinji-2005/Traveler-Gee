@@ -33,6 +33,8 @@ export interface TripStop {
   time: string;
   name: string;
   location: LngLat;
+  /** 高德返回的地址，网页编辑时可用地点搜索替换并同步坐标 */
+  address?: string;
   kind: TripStopKind;
   /** 建议停留时长（分钟） */
   stayMinutes?: number;
@@ -88,6 +90,7 @@ export interface TripPlanDraft {
       time: string;
       name: string;
       location: LngLat;
+      address?: string;
       kind?: TripStopKind;
       stayMinutes?: number;
       locked?: boolean;

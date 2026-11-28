@@ -13,6 +13,7 @@ const EXPECTED_TOOLS = [
   "amap_regeocode",
   "amap_search_food",
   "amap_search_nearby",
+  "amap_search_place",
   "amap_search_poi",
   "amap_static_map",
   "amap_weather",

@@ -60,7 +60,7 @@ export class TripPlanStore {
       days: active.days.map((day) => ({
         ...day,
         stops: day.stops.map((stop) => stop.kind === "hotel" && !stop.locked
-          ? { ...stop, name: hotel.name, location: hotel.location, note: undefined }
+          ? { ...stop, name: hotel.name, location: hotel.location, address: hotel.address ?? undefined, note: undefined }
           : stop),
       })),
       routes: undefined,
@@ -346,6 +346,7 @@ function buildDays(
         time: stop.time,
         name: stop.name,
         location: stop.location,
+        address: stop.address,
         kind: stop.kind ?? "sight",
         stayMinutes: stop.stayMinutes,
         locked: stop.locked ?? (locked.has(id) || undefined),

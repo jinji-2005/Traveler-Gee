@@ -9,6 +9,7 @@
 |---|---|---|---|
 | `amap_geocode` | 地址 → 坐标 | `address`, `city?` | 把「外滩」变成坐标，顺带拿 `citycode` |
 | `amap_regeocode` | 坐标 → 地址 | `location` | 「我现在这个位置是哪儿」 |
+| `amap_search_place` | 地点联想（输入提示） | `keywords`, `city?`, `location?`, `radiusMeters?`, `limit?` | 用户只说模糊地点名时挑候选 |
 | `amap_search_poi` | 城市内搜 POI | `keywords`, `city?`, `category?`, `limit?` | 找酒店、餐厅、景点 |
 | `amap_search_nearby` | 周边搜 POI | `location`, `keywords?`, `category?`, `radiusMeters?`, `limit?` | 「酒店附近有什么吃的」 |
 | `amap_search_food` | 按菜系/人均区间/饭点找餐厅 | `location`, `city?`, `cuisine?`, `mealTime?`, `budgetMin?`, `budgetPerPerson?`, `radiusMeters?`, `limit?` | 「附近人均一百多的午饭吃什么」 |
@@ -337,6 +338,43 @@
 ```
 
 约定：`distanceMeters` 是直线距离，真实步行/车程仍需 `amap_plan_route`；菜单、排队、预约信息不在此接口内。
+### 3.13 `amap_search_place`
+
+地点联想：把用户口中的模糊地点名（「那个武康大楼」「外滩附近」）变成可用的候选。
+
+| 参数 | 类型 | 必填 | 默认 | 说明 |
+|---|---|---|---|---|
+| `keywords` | string | 是 | — | 地点关键词 |
+| `city` | string | 否 | — | 限定城市；同名地点多时建议传 |
+| `location` | string | 否 | — | 参考点 `"经度,纬度"`；传了会按直线距离排序并返回 `distanceMeters` |
+| `radiusMeters` | integer | 否 | — | 100–50000，配合 `location` 使用，超出半径的候选会被过滤 |
+| `limit` | integer | 否 | 8 | 1–15 |
+
+返回：
+
+```json
+{
+  "query": { "keywords": "外滩", "city": "上海", "location": "121.48,31.23" },
+  "count": 2,
+  "places": [
+    {
+      "name": "外滩",
+      "address": "中山东一路",
+      "location": { "lng": 121.490317, "lat": 31.236305 },
+      "adcode": "310101",
+      "poiId": "B000A7BD6C",
+      "category": "风景名胜;公园",
+      "distanceMeters": 960
+    }
+  ]
+}
+```
+
+- 先走高德「输入提示」，没有结果再用关键词搜索兜底一次。
+- 只返回选地点需要的字段；评分、照片、营业时间用 `amap_poi_detail` 补。
+- 与 `amap_geocode` 的分工：已知完整地址要坐标用 geocode；判断「是不是这个地方」、从重名里挑一个用 search_place。
+- 台湾（adcode `71` 开头）与境外地名会抛边界错误，直接回复边界话术，不要重试。
+- 网页的 `GET /api/places/suggest` 复用同一个客户端方法与限流队列。
 
 ## 4. 高德错误码与重试
 

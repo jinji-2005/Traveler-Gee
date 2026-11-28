@@ -2,6 +2,7 @@ import type {
   AddressComponent,
   GeocodeResult,
   LngLat,
+  PlaceCandidate,
   PoiSummary,
   RouteMode,
   RoutePlan,
@@ -112,6 +113,47 @@ export function normalizeRegeocode(raw: unknown, fallback: LngLat): AddressCompo
     street: asText(component["street"]),
     adcode: asText(component["adcode"]),
     citycode: asText(component["citycode"]),
+  };
+}
+
+/**
+ * 输入提示（/v3/assistant/inputtips）的 tips。
+ * 公交线路、行政区这类没有坐标的提示对地点选择没有用，直接丢掉。
+ */
+export function normalizeInputTips(raw: unknown): PlaceCandidate[] {
+  return asArray(asObject(raw)["tips"]).flatMap((item): PlaceCandidate[] => {
+    const record = asObject(item);
+    const name = asText(record["name"]);
+    const location = parseLngLat(record["location"]);
+    if (!name || !location) return [];
+
+    return [
+      {
+        name,
+        address: asText(record["address"]) ?? asText(record["district"]) ?? "",
+        location,
+        adcode: asText(record["adcode"]),
+        poiId: asText(record["id"]),
+        category: asText(record["type"]) ?? asText(record["typecode"]),
+        city: asText(record["cityname"]) ?? asText(record["district"]),
+        citycode: asText(record["citycode"]),
+      },
+    ];
+  });
+}
+
+/** 把关键词搜索的 POI 明细裁剪成地点候选，供输入提示无结果时兜底 */
+export function poiToPlace(poi: PoiSummary): PlaceCandidate {
+  return {
+    name: poi.name,
+    address: poi.address ?? poi.district ?? "",
+    location: poi.location,
+    adcode: undefined,
+    poiId: poi.id,
+    category: poi.type ?? poi.typecode,
+    city: poi.city,
+    citycode: undefined,
+    distanceMeters: poi.distanceMeters,
   };
 }
 

@@ -1,7 +1,10 @@
 import type { AmapClient } from "../amap/client.js";
 
 /** 地点查询与坐标解析。 */
-export type PlaceProvider = Pick<AmapClient, "geocode" | "regeocode" | "searchText" | "searchAround" | "poiDetail">;
+export type PlaceProvider = Pick<
+  AmapClient,
+  "geocode" | "regeocode" | "searchText" | "searchAround" | "searchPlace" | "poiDetail"
+>;
 
 /** 归一化路线查询。 */
 export type RouteProvider = Pick<AmapClient, "planRoute">;
