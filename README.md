@@ -13,9 +13,9 @@
 ![Pi SDK](https://img.shields.io/badge/Pi_SDK-1.6.1-23201c)
 ![Data](https://img.shields.io/badge/数据-高德开放平台-1677ff)
 
-<img src="docs/assets/demo.gif" width="860" alt="奇迹行者演示：输入需求 → 出发前确认 → 生成带地图的行程" />
+<img src="docs/assets/demo.webp" width="900" alt="奇迹行者演示：输入需求 → 出发前确认 → 生成行程 → 在地图上查看站点与逐段路线" />
 
-<sub>真实录屏，2.4 倍速 · <a href="docs/assets/demo.mp4">高清视频</a></sub>
+<sub>真实录屏：等待模型的部分已快进 · <a href="docs/assets/demo.mp4">1600×1000 高清视频</a></sub>
 
 </div>
 
@@ -23,7 +23,7 @@
 
 - **对话式规划**：流式输出，信息不全时先弹出「出发前确认」选项卡，而不是瞎猜
 - **真实数据**：地点、酒店、餐厅、驾车 / 步行 / 骑行 / 地铁路线和天气全部来自高德实时接口
-- **地图 + 时间轴**：按天画出真实路线，每段交通给出线路、耗时和票价
+- **地图 + 时间轴**：按天画出真实路线；点站点看实景图，点任一段交通，地图聚焦并给出线路、出入口、耗时和票价
 - **可编辑的方案**：直接改时间、地点、停留时长，自动检测时间冲突并一键顺延；改完同步给 Agent 继续优化
 - **多方案对比**：「给我两套方案」会生成多个标签页，比较后采纳其中一套
 - **导出**：行程单与路线图打包下载
@@ -49,22 +49,18 @@ npm run web            # 打开 http://127.0.0.1:3000
 
 | 变量 | 必填 | 说明 |
 |---|---|---|
-| `AMAP_KEY` | 是 | 高德「Web 服务」Key |
+| `AMAP_KEY` | 是 | 高德「Web 服务」Key，在 [高德开放平台控制台](https://console.amap.com/dev/key/app) 申请 |
 | `LLM_BASE_URL` / `LLM_API_KEY` / `LLM_MODEL` | 否 | 任意 OpenAI 兼容网关；不填则使用 `pi` 中 `/login` 过的模型 |
-| `AMAP_JS_KEY` / `AMAP_JS_SECURITY_CODE` | 否 | 高德「Web 端（JS API）」Key，用于可交互地图；不填时降级为 SVG 示意图 |
+| `AMAP_JS_KEY` / `AMAP_JS_SECURITY_CODE` | 否 | 高德「Web 端（JS API）」Key 与安全密钥，用于可交互地图，在 [高德开放平台控制台](https://console.amap.com/dev/key/app) 申请；不填时降级为 SVG 示意图 |
 | `WEB_HOST` / `WEB_PORT` | 否 | 默认 `127.0.0.1:3000` |
 
 完整列表见 [`.env.example`](.env.example)。
 
 ## 工作原理
 
-```
-浏览器 / 终端 ──SSE──▶ Express ──▶ Pi Agent 会话 ──▶ 11 个工具 ──▶ 高德 REST API
-                                     │                    │
-                                系统提示词            amap/：限流 · 重试 · 数据清洗
-```
+<img src="docs/assets/architecture.svg" alt="奇迹行者架构：浏览器 / CLI → Express → Agent Harness → Domain Skills → Providers / amap → 高德与大模型" />
 
-模型负责理解需求和编排，工具层只做参数校验和结果裁剪，高德协议细节全部收在 `src/amap/`。
+模型负责理解需求和编排，工具层只做参数校验和结果裁剪，高德协议细节全部收在 `src/amap/`，
 换地图供应商只需改这一层。详见 [架构说明](docs/architecture.md)。
 
 ## 开发
@@ -81,7 +77,3 @@ npm run typecheck && npm test
 - 坐标统一为 GCJ-02，与 GPS（WGS84）混用会偏移 300–500 米。
 - 高德免费 Key 默认 3 QPS，请求都要走 `AmapClient` 的限流队列。
 - 地图底图版权归高德所有，请保留水印。
-
----
-
-<sub>上海交通大学 CS2106《大模型与智能体工程实践》课程大作业</sub>
