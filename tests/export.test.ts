@@ -70,7 +70,10 @@ function fakeAmap(options: { fail?: boolean } = {}): MapProvider {
 }
 
 test("导出为单文件可交互 HTML，包含底图、路线、时间轴和切天页签", async () => {
-  const archive = await buildPlanArchive({ plan: PLAN, legs: LEGS, amap: fakeAmap() });
+  const photos = new Map([
+    ["s1", [{ src: "data:image/jpeg;base64,AAAA", alt: "南京东路" }]],
+  ]);
+  const archive = await buildPlanArchive({ plan: PLAN, legs: LEGS, amap: fakeAmap(), photos });
   const html = archive.buffer.toString("utf8");
 
   assert.match(archive.filename, /\.html$/);
@@ -87,6 +90,10 @@ test("导出为单文件可交互 HTML，包含底图、路线、时间轴和切
   assert.match(html, /addEventListener\('wheel'/);
   assert.match(html, /addEventListener\('touchstart'/);
   assert.match(html, /addEventListener\('touchmove'/);
+  assert.match(html, /class="photo-card"/);
+  assert.match(html, /class="photo-data"/);
+  assert.match(html, /class="stop-thumb"/);
+  assert.match(html, /function showPhoto/);
   assert.doesNotMatch(html, /<script src=/);
   assert.doesNotMatch(html, /jszip/i);
   assert.deepEqual(archive.warnings, []);

@@ -10,7 +10,7 @@ import type { PlanProposal, TripPlan, TripPlanPatch } from "../trip/types.js";
 import type { PlanLegsResponse } from "../trip/routes.js";
 export type { LegSegment, PlanDayLegs, PlanLeg, PlanLegsResponse } from "../trip/routes.js";
 import { planDayWeather, type PlanDayWeather } from "../trip/weather.js";
-import { buildPlanArchive, type PlanArchive } from "./export-plan.js";
+import { buildPlanArchive, collectPlanPhotos, type PlanArchive } from "./export-plan.js";
 import { pickPlacePhotos } from "./place-photo.js";
 import { createAskUserTool, normalizeAskQuestions, type PendingAsk } from "../tools/ask-user.js";
 
@@ -408,8 +408,16 @@ export class WebSession {
     if (running) return running;
 
     const task = (async () => {
-      const legs = await this.travel.planning.routes(plan);
-      const archive = await buildPlanArchive({ plan, legs, amap: this.travel.amap });
+      const [legs, photos] = await Promise.all([
+        this.travel.planning.routes(plan),
+        collectPlanPhotos(this.travel.amap, plan),
+      ]);
+      const archive = await buildPlanArchive({
+        plan,
+        legs,
+        amap: this.travel.amap,
+        photos,
+      });
       this.exportCache.set(key, archive);
       this.pruneExportCache(planId, key);
       return archive;

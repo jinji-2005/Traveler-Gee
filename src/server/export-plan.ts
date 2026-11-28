@@ -1,19 +1,33 @@
-import type { MapProvider } from "../providers/types.js";
+import sharp from "sharp";
+import type { MapProvider, PlaceProvider } from "../providers/types.js";
 import { fitViewport, outputSize, project } from "../render/projection.js";
 import { toMapLegs } from "../render/plan-legs.js";
 import { buildRouteOverlay, type MapLeg, type MapStop } from "../render/route-map.js";
 import type { LegSegment, PlanLeg, PlanLegsResponse } from "../trip/routes.js";
 import type { TripDay, TripPlan, TripStopKind, TripTransportMode } from "../trip/types.js";
 import { formatDistance, formatDuration } from "../utils/format.js";
+import { pickPlacePhotos } from "./place-photo.js";
 
 const MAP_WIDTH = 1400;
 const MAP_HEIGHT = 1000;
+const MAX_PHOTOS_PER_STOP = 2;
+const PHOTO_WIDTH = 960;
+const PHOTO_QUALITY = 78;
+const PHOTO_TIMEOUT_MS = 8_000;
 
 export interface PlanArchive {
   buffer: Buffer;
   filename: string;
   warnings: string[];
 }
+
+/** 内嵌在导出页里的地点实景图（data URI） */
+export interface StopPhoto {
+  src: string;
+  alt?: string;
+}
+
+export type PlanPhotos = Map<string, StopPhoto[]>;
 
 interface DayMap {
   baseDataUri: string;
@@ -68,8 +82,9 @@ export async function buildPlanArchive(input: {
   plan: TripPlan;
   legs: PlanLegsResponse;
   amap: MapProvider;
+  photos?: PlanPhotos;
 }): Promise<PlanArchive> {
-  const { plan, legs, amap } = input;
+  const { plan, legs, amap, photos = new Map() } = input;
   const warnings: string[] = [];
   const days: DayView[] = [];
 
@@ -87,12 +102,75 @@ export async function buildPlanArchive(input: {
     days.push({ index, day, legs: dayLegs, map });
   }
 
-  const html = renderHtmlPage(plan, days, warnings);
+  const html = renderHtmlPage(plan, days, warnings, photos);
   return {
     buffer: Buffer.from(html, "utf8"),
     filename: `奇迹行者-${safeName(plan.title)}-v${plan.revision}.html`,
     warnings,
   };
+}
+
+/**
+ * 导出前收集每个停靠点的实景图：按地点名查高德 POI，挑出最匹配的图，
+ * 压缩成 JPEG data URI 后随 HTML 一起离线保存。单个地点失败不影响整页导出。
+ */
+export async function collectPlanPhotos(places: PlaceProvider, plan: TripPlan): Promise<PlanPhotos> {
+  const entries = await Promise.all(
+    plan.days.flatMap((day) =>
+      day.stops.map(async (stop) => {
+        const photos = await lookupStopPhotos(places, plan, stop);
+        return [stop.id, photos] as const;
+      }),
+    ),
+  );
+  return new Map(entries);
+}
+
+async function lookupStopPhotos(
+  places: PlaceProvider,
+  plan: TripPlan,
+  stop: TripDay["stops"][number],
+): Promise<StopPhoto[]> {
+  const queries = [places.searchText({ keywords: stop.name, city: plan.city, limit: 10 })];
+  if (stop.location) {
+    queries.push(
+      places.searchAround({
+        location: stop.location,
+        keywords: stop.name,
+        radiusMeters: 1200,
+        limit: 10,
+      }),
+    );
+  }
+  const results = await Promise.allSettled(queries);
+  const pois = results.flatMap((result) => (result.status === "fulfilled" ? result.value : []));
+  if (pois.length === 0) return [];
+
+  const place = pickPlacePhotos(pois, stop.location, { preferredName: stop.name });
+  if (!place) return [];
+  const photos = await Promise.all(
+    place.photos.slice(0, MAX_PHOTOS_PER_STOP).map((url) => fetchStopPhoto(url, stop.name)),
+  );
+  return photos.filter((photo): photo is StopPhoto => photo !== null);
+}
+
+async function fetchStopPhoto(url: string, alt: string): Promise<StopPhoto | null> {
+  try {
+    const response = await fetch(url, { signal: AbortSignal.timeout(PHOTO_TIMEOUT_MS) });
+    if (!response.ok) return null;
+    const contentType = response.headers.get("content-type") ?? "";
+    if (!contentType.startsWith("image/")) return null;
+    const input = Buffer.from(await response.arrayBuffer());
+    if (input.length === 0) return null;
+    const output = await sharp(input)
+      .rotate()
+      .resize({ width: PHOTO_WIDTH, withoutEnlargement: true })
+      .jpeg({ quality: PHOTO_QUALITY })
+      .toBuffer();
+    return { src: `data:image/jpeg;base64,${output.toString("base64")}`, alt };
+  } catch {
+    return null;
+  }
 }
 
 async function buildDayMap(
@@ -140,7 +218,7 @@ async function buildDayMap(
   };
 }
 
-function renderHtmlPage(plan: TripPlan, days: DayView[], warnings: string[]): string {
+function renderHtmlPage(plan: TripPlan, days: DayView[], warnings: string[], photos: PlanPhotos): string {
   const totalStops = plan.days.reduce((sum, day) => sum + day.stops.length, 0);
   const exportedAt = new Date().toLocaleString("zh-CN", { hour12: false });
   const tabs =
@@ -152,7 +230,7 @@ function renderHtmlPage(plan: TripPlan, days: DayView[], warnings: string[]): st
           )
           .join("")}</nav>`
       : "";
-  const sections = days.map((view) => renderDaySection(view, plan.title)).join("\n");
+  const sections = days.map((view) => renderDaySection(view, plan.title, photos)).join("\n");
   const warningBlock =
     warnings.length > 0
       ? `<details class="warnings"><summary>导出提醒（${warnings.length}）</summary><ul>${warnings
@@ -194,16 +272,28 @@ ${warningBlock}
 </html>`;
 }
 
-function renderDaySection(view: DayView, planTitle: string): string {
+function renderDaySection(view: DayView, planTitle: string, photos: PlanPhotos): string {
   const { day, index, legs, map } = view;
   const timeline: string[] = [];
   day.stops.forEach((stop, stopIndex) => {
-    timeline.push(renderStopRow(index, stop, stopIndex));
+    timeline.push(renderStopRow(index, stop, stopIndex, photos.get(stop.id) ?? []));
     const next = day.stops[stopIndex + 1];
     if (!next) return;
     const leg = legs.find((item) => item.fromStopId === stop.id && item.toStopId === next.id);
     if (leg) timeline.push(renderLegRow(leg));
   });
+  const photoSources = day.stops
+    .map((stop, stopIndex) => {
+      const items = photos.get(stop.id) ?? [];
+      if (items.length === 0) return "";
+      return `<template class="photo-data" data-day="${index}" data-stop="${stopIndex}" data-name="${escapeAttr(stop.name)}">${items
+        .map(
+          (photo) =>
+            `<img src="${photo.src}" alt="${escapeAttr(photo.alt ?? stop.name)}" data-name="${escapeAttr(stop.name)}">`,
+        )
+        .join("")}</template>`;
+    })
+    .join("");
 
   const mapMarkup = map
     ? `<div class="map-viewport" style="aspect-ratio:${map.width} / ${map.height}">
@@ -229,21 +319,38 @@ function renderDaySection(view: DayView, planTitle: string): string {
   return `<section class="day" data-day="${index}"${index === 0 ? "" : " hidden"}>
   <div class="map-card">
     ${mapMarkup}
+    <div class="photo-card" data-day="${index}" hidden>
+      <button class="photo-close" type="button" aria-label="关闭实景图">×</button>
+      <img class="photo-main" alt="">
+      <div class="photo-info">
+        <span class="photo-eyebrow">地点实景</span>
+        <strong class="photo-name"></strong>
+        <span class="photo-hint">点击缩略图切换</span>
+        <div class="photo-thumbs"></div>
+      </div>
+    </div>
   </div>
   <div class="timeline">
     ${timeline.join("\n")}
   </div>
+  ${photoSources}
 </section>`;
 }
 
-function renderStopRow(dayIndex: number, stop: TripDay["stops"][number], stopIndex: number): string {
+function renderStopRow(
+  dayIndex: number,
+  stop: TripDay["stops"][number],
+  stopIndex: number,
+  photos: StopPhoto[],
+): string {
   const meta = [
     stop.stayMinutes ? `建议停留 ${stop.stayMinutes} 分钟` : null,
     KIND_LABELS[stop.kind],
   ]
     .filter(Boolean)
     .join(" · ");
-  return `<button class="stop-row" type="button" data-day="${dayIndex}" data-stop="${stopIndex}" aria-label="定位到 ${escapeAttr(stop.time)} ${escapeAttr(stop.name)}">
+  const cover = photos[0];
+  return `<button class="stop-row${cover ? " has-photo" : ""}" type="button" data-day="${dayIndex}" data-stop="${stopIndex}" aria-label="定位到 ${escapeAttr(stop.time)} ${escapeAttr(stop.name)}">
     <span class="stop-time">${escapeHtml(stop.time)}</span>
     <span class="stop-dot kind-${stop.kind}">${stopIndex + 1}</span>
     <span class="stop-body">
@@ -251,6 +358,7 @@ function renderStopRow(dayIndex: number, stop: TripDay["stops"][number], stopInd
       <span class="stop-meta">${escapeHtml(meta)}</span>
       ${stop.note ? `<span class="stop-note">${escapeHtml(stop.note)}</span>` : ""}
     </span>
+    ${cover ? `<img class="stop-thumb" src="${cover.src}" alt="${escapeAttr(cover.alt ?? stop.name)}">` : ""}
   </button>`;
 }
 
@@ -354,7 +462,7 @@ h1 { margin: 0; font-family: "Songti SC", "Noto Serif SC", Georgia, serif; font-
 main { max-width: 1360px; margin: 0 auto; }
 .day { display: grid; grid-template-columns: minmax(0, 1fr) 390px; gap: 20px; align-items: start; }
 .day[hidden] { display: none; }
-.map-card { min-width: 0; }
+.map-card { min-width: 0; position: relative; }
 .map-viewport { position: relative; overflow: hidden; border-radius: 20px; border: 1px solid var(--line); background: #e9e3d7; box-shadow: var(--shadow); touch-action: none; cursor: grab; }
 .map-viewport.is-dragging { cursor: grabbing; }
 .map-canvas { position: absolute; inset: 0; transform-origin: 0 0; will-change: transform; }
@@ -369,11 +477,26 @@ main { max-width: 1360px; margin: 0 auto; }
 .map-toolbar button { width: 36px; height: 36px; border-radius: 9px; border: 1px solid var(--line); background: rgba(255, 253, 248, 0.94); color: var(--ink); font-size: 18px; line-height: 1; box-shadow: 0 6px 18px -12px rgba(35, 32, 28, 0.7); }
 .map-toolbar button:hover { border-color: var(--accent); color: var(--accent-deep); }
 .map-note { margin: 8px 3px 0; font-size: 11.5px; color: var(--muted); }
+.photo-card { position: absolute; left: 14px; bottom: 42px; z-index: 6; width: min(340px, calc(100% - 28px)); display: grid; grid-template-columns: 120px minmax(0, 1fr); gap: 10px; padding: 10px; background: rgba(255, 253, 248, 0.96); border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 16px 40px -24px rgba(35, 32, 28, 0.8); backdrop-filter: blur(6px); }
+.photo-card[hidden] { display: none; }
+.photo-main { width: 100%; height: 100px; object-fit: cover; border-radius: 9px; background: var(--paper); display: block; }
+.photo-info { align-self: center; min-width: 0; display: flex; flex-direction: column; gap: 2px; padding-right: 18px; }
+.photo-eyebrow { font-size: 9.5px; letter-spacing: 0.16em; color: var(--accent); }
+.photo-name { font-size: 13px; overflow-wrap: anywhere; }
+.photo-hint { font-size: 10.5px; color: var(--muted); }
+.photo-thumbs { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px; }
+.photo-thumb { width: 42px; height: 34px; padding: 0; border: 2px solid transparent; border-radius: 7px; overflow: hidden; background: none; }
+.photo-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.photo-thumb.is-active { border-color: var(--accent); }
+.photo-close { position: absolute; top: 5px; right: 6px; width: 22px; height: 22px; border: 0; border-radius: 50%; background: rgba(35, 32, 28, 0.08); color: var(--muted); font-size: 15px; line-height: 1; padding: 0; }
+.photo-close:hover { background: rgba(35, 32, 28, 0.16); color: var(--ink); }
 .map-empty { display: grid; place-items: center; min-height: 280px; border: 1px dashed var(--line); border-radius: 20px; color: var(--muted); background: rgba(255, 253, 248, 0.6); font-size: 13px; padding: 24px; text-align: center; }
 .timeline { background: var(--card); border: 1px solid var(--line); border-radius: 20px; padding: 16px 18px 18px; box-shadow: var(--shadow); max-height: min(76vh, 820px); overflow: auto; }
 .stop-row { display: grid; grid-template-columns: 56px 28px minmax(0, 1fr); gap: 10px; align-items: start; width: 100%; text-align: left; border: 1px solid transparent; border-radius: 14px; background: transparent; padding: 9px 8px; color: var(--ink); }
+.stop-row.has-photo { grid-template-columns: 56px 28px minmax(0, 1fr) 64px; }
 .stop-row:hover { background: var(--paper); }
 .stop-row.is-active { border-color: #e0b3a8; background: #fdf1ec; }
+.stop-thumb { width: 62px; height: 48px; object-fit: cover; border-radius: 9px; border: 1px solid var(--line); display: block; }
 .stop-time { font-family: "SF Mono", Menlo, Consolas, monospace; font-size: 12px; color: var(--muted); text-align: right; padding-top: 3px; }
 .stop-dot { width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; color: #fff; font-size: 11px; font-weight: 700; background: var(--teal); }
 .stop-dot.kind-start { background: var(--accent); }
@@ -403,6 +526,14 @@ footer p { margin: 3px 0; }
   .day { grid-template-columns: minmax(0, 1fr); }
   .timeline { max-height: none; }
   .map-note { font-size: 11px; }
+}
+@media (max-width: 640px) {
+  .photo-card { left: 10px; right: 10px; bottom: 10px; width: auto; grid-template-columns: 96px minmax(0, 1fr); }
+  .photo-main { height: 84px; }
+  .photo-close { left: 6px; right: auto; }
+  .stop-row.has-photo { grid-template-columns: 48px 26px minmax(0, 1fr) 56px; }
+  .stop-thumb { width: 54px; height: 44px; }
+  .stop-time { font-size: 11px; }
 }
 @media print {
   body { background: #fff; padding: 0; }
@@ -452,12 +583,61 @@ const PAGE_JS = `
   function showDay(index) {
     if (!sections[index]) return;
     state.day = index;
-    sections.forEach(function (section, i) { section.hidden = i !== index; });
+    sections.forEach(function (section, i) {
+      section.hidden = i !== index;
+      var card = section.querySelector('.photo-card');
+      if (card) card.hidden = true;
+    });
     tabs.forEach(function (tab, i) {
       tab.classList.toggle('is-active', i === index);
       tab.setAttribute('aria-selected', i === index ? 'true' : 'false');
     });
     resetView();
+  }
+  function showPhoto(dayIndex, stopIndex) {
+    var section = sections[dayIndex];
+    if (!section) return;
+    var card = section.querySelector('.photo-card');
+    if (!card) return;
+    var source = section.querySelector('.photo-data[data-day="' + dayIndex + '"][data-stop="' + stopIndex + '"]');
+    var images = source ? Array.prototype.slice.call(source.content.querySelectorAll('img')) : [];
+    if (images.length === 0) {
+      card.hidden = true;
+      return;
+    }
+    var main = card.querySelector('.photo-main');
+    var name = card.querySelector('.photo-name');
+    var thumbs = card.querySelector('.photo-thumbs');
+    if (main) {
+      main.src = images[0].src;
+      main.alt = images[0].alt || '';
+    }
+    if (name) name.textContent = source.getAttribute('data-name') || '';
+    if (thumbs) {
+      thumbs.replaceChildren();
+      images.forEach(function (image, index) {
+        var button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'photo-thumb' + (index === 0 ? ' is-active' : '');
+        button.setAttribute('aria-label', '查看第 ' + (index + 1) + ' 张实景图');
+        var thumb = document.createElement('img');
+        thumb.src = image.src;
+        thumb.alt = image.alt || '';
+        button.appendChild(thumb);
+        button.addEventListener('click', function (event) {
+          event.stopPropagation();
+          if (main) {
+            main.src = image.src;
+            main.alt = image.alt || '';
+          }
+          Array.prototype.forEach.call(thumbs.children, function (node) {
+            node.classList.toggle('is-active', node === button);
+          });
+        });
+        thumbs.appendChild(button);
+      });
+    }
+    card.hidden = false;
   }
   function selectStop(dayIndex, stopIndex) {
     if (dayIndex !== state.day) showDay(dayIndex);
@@ -472,6 +652,7 @@ const PAGE_JS = `
     var row = section.querySelector('.stop-row[data-stop="' + stopIndex + '"]');
     if (row && row.scrollIntoView) row.scrollIntoView({ behavior: 'smooth', block: 'center' });
     focusStop(dayIndex, stopIndex);
+    showPhoto(dayIndex, stopIndex);
   }
   function focusStop(dayIndex, stopIndex) {
     var section = sections[dayIndex];
@@ -502,6 +683,13 @@ const PAGE_JS = `
     spot.addEventListener('click', function (event) {
       event.stopPropagation();
       selectStop(parseInt(spot.getAttribute('data-day'), 10), parseInt(spot.getAttribute('data-stop'), 10));
+    });
+  });
+  Array.prototype.forEach.call(document.querySelectorAll('.photo-close'), function (button) {
+    button.addEventListener('click', function (event) {
+      event.stopPropagation();
+      var card = button.closest('.photo-card');
+      if (card) card.hidden = true;
     });
   });
 
@@ -568,7 +756,7 @@ const PAGE_JS = `
     viewport.addEventListener('pointerdown', function (event) {
       if (event.pointerType === 'touch') return;
       if (event.target.closest('.map-toolbar')) return;
-      viewport.setPointerCapture(event.pointerId);
+      if (!event.target.closest('.hotspot')) viewport.setPointerCapture(event.pointerId);
       pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
       if (pointers.size === 1) {
         drag = { x: event.clientX, y: event.clientY };
