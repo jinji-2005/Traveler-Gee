@@ -394,8 +394,8 @@ export class WebSession {
   }
 
   /**
-   * 生成「行程图 + 行程单」压缩包。
-   * 复用 planLegs 的路线缓存，按 revision 缓存 zip，避免重复渲染底图。
+   * 生成可交互行程页（单文件 HTML）。
+   * 复用 planLegs 的路线缓存，按 revision 缓存导出结果，避免重复渲染底图。
    */
   async exportPlan(planId: string): Promise<PlanArchive> {
     const plan = this.travel.tripStore.get(planId);

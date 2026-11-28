@@ -29,7 +29,7 @@
 | POST `/plans/:planId/select` | 无 | `{ok:true}` |
 | PATCH `/plans/:planId` | `{revision?,title?,summary?,budgetYuan?,days?}` | `{ok:true,plan}` |
 | GET `/plans/:planId/legs` | 无 | 方案该版本的 `PlanLegsResponse` |
-| GET `/plans/:planId/export` | 无 | ZIP 附件，含 Markdown 和 JSON 行程单及可生成的每日 PNG |
+| GET `/plans/:planId/export` | 无 | `text/html` 附件：单文件、可离线打开的交互式行程页（内嵌底图、路线、时间轴，支持切天/点选/缩放） |
 
 - `TravelWorkspace` 包含 `revision, requirements, plans, activePlanId, planProposal, savedPlaces, hotelCandidates, selectedHotel`。无选中方案或酒店时，对应字段为 `null`。
 - `requirements` 接收 `destination,startDate,endDate,days,budgetYuan,travelers,interests,transportPreference,hotelPreference,mustVisit,notes`。日期为有效的 `YYYY-MM-DD`；需求按字段合并，收藏 `[{id,name,location:{lng,lat}}]` 整体替换，最多 30 项。

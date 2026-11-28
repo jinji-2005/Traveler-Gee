@@ -313,7 +313,7 @@ export function createWebApp(options: { config: AppConfig; providers?: TravelPro
       }
       try {
         const archive = await session.exportPlan(planId);
-        res.setHeader("Content-Type", "application/zip");
+        res.setHeader("Content-Type", "text/html; charset=utf-8");
         res.setHeader(
           "Content-Disposition",
           `attachment; filename*=UTF-8''${encodeURIComponent(archive.filename)}`,
