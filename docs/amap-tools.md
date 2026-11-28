@@ -11,7 +11,7 @@
 | `amap_regeocode` | 坐标 → 地址 | `location` | 「我现在这个位置是哪儿」 |
 | `amap_search_poi` | 城市内搜 POI | `keywords`, `city?`, `category?`, `limit?` | 找酒店、餐厅、景点 |
 | `amap_search_nearby` | 周边搜 POI | `location`, `keywords?`, `category?`, `radiusMeters?`, `limit?` | 「酒店附近有什么吃的」 |
-| `amap_search_food` | 按菜系/预算/饭点找餐厅 | `location`, `city?`, `cuisine?`, `mealTime?`, `budgetPerPerson?`, `radiusMeters?`, `limit?` | 「附近人均 100 的午饭吃什么」 |
+| `amap_search_food` | 按菜系/人均区间/饭点找餐厅 | `location`, `city?`, `cuisine?`, `mealTime?`, `budgetMin?`, `budgetPerPerson?`, `radiusMeters?`, `limit?` | 「附近人均一百多的午饭吃什么」 |
 | `amap_poi_detail` | POI 详情 | `id` | 补电话、营业时间、评分 |
 | `amap_plan_route` | 路径规划 | `origin`, `destination`, `mode`, `city?`, `cityd?` | 算距离、耗时、换乘 |
 | `amap_weather` | 天气预报 | `city` | 排行程前看天气 |
@@ -288,7 +288,7 @@
 
 ### 3.12 `amap_search_food`（餐饮推荐，底层调用高德）
 
-按当前位置、菜系、人均预算和用餐时段找附近餐厅。找吃的优先用它，不要再用 `amap_search_nearby` 泛搜「美食」。
+按当前位置、菜系、人均区间和用餐时段找附近餐厅。找吃的优先用它，不要再用 `amap_search_nearby` 泛搜「美食」。
 
 | 参数 | 类型 | 必填 | 默认 | 说明 |
 |---|---|---|---|---|
@@ -296,17 +296,19 @@
 | `city` | string | 否 | — | 城市名（如「上海」），用于城市内关键词搜索和默认菜系推断 |
 | `cuisine` | string | 否 | 按城市推断 | 菜系/品类，如「本帮菜」「小吃」「面馆」「火锅」「咖啡」 |
 | `mealTime` | string | 否 | `any` | `lunch`（11:30–13:30）/ `dinner`（17:30–19:30）/ `any` |
-| `budgetPerPerson` | integer | 否 | — | 人均预算（元），只过滤有报价的店 |
+| `budgetMin` | integer | 否 | — | 人均下限（元），用于「一百多」「150 以上」这类说法 |
+| `budgetPerPerson` | integer | 否 | — | 人均上限（元），只过滤有报价的店 |
 | `radiusMeters` | integer | 否 | 1500 | 200–5000 |
 | `limit` | integer | 否 | 5 | 3–8 |
 
 行为：
 
 - 周边搜索 + 城市关键词搜索（用菜系词，不用「美食」）合并去重；
-- 过滤：距离超过半径、人均超预算、营业时间不覆盖用餐窗口、评分过低（默认 4.0；高分店不足 3 家时放宽到 3.5）；
+- 过滤：距离超过半径、人均高于上限或低于下限、营业时间不覆盖用餐窗口、评分过低（默认 4.0；高分店不足 3 家时放宽到 3.5）；
 - 前 3 家缺评分 / 人均 / 营业时间 / 招牌菜时，补一次 `amap_poi_detail`；
 - 排序：评分 → 饭点覆盖 → 距离；无评分的店只用于补足数量，并在结果里标注；
 - 菜系没有结果时自动放宽为「餐厅」，并在 `warnings` 里说明。
+- 预算为纯数字；「100 左右」「一百多」「一百大几十」由提示词换算成区间（如 min=100/max=199），工具本身不做中文解析。
 
 返回示例：
 

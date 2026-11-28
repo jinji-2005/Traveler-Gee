@@ -63,6 +63,38 @@ test("selectFoodCandidates 过滤低分、超预算、饭点关门和过远的�
   assert.ok(selection.warnings.some((warning) => warning.includes("过滤")));
 });
 
+test("selectFoodCandidates 支持人均区间，过滤低于下限的店", () => {
+  const selection = selectFoodCandidates(
+    [
+      poi({ id: "cheap", name: "便宜", rating: 4.7, costYuan: 33, openTime: "10:00-22:00" }),
+      poi({ id: "a", name: "一百零一", rating: 4.6, costYuan: 101, openTime: "10:00-22:00" }),
+      poi({ id: "b", name: "一百一十九", rating: 4.6, costYuan: 119, openTime: "10:00-22:00" }),
+      poi({ id: "over", name: "超上限", rating: 4.8, costYuan: 220, openTime: "10:00-22:00" }),
+      poi({ id: "unknown", name: "人均未知", rating: 4.5, openTime: "10:00-22:00" }),
+    ],
+    CENTER,
+    { radiusMeters: 1500, mealTime: "any", budgetMin: 100, budgetPerPerson: 199, limit: 5 },
+  );
+
+  assert.deepEqual(
+    selection.candidates.map((candidate) => candidate.poi.name).sort(),
+    ["一百一十九", "一百零一", "人均未知"],
+  );
+});
+
+test("searchFood 下限高于上限时给出明确报错", async () => {
+  const { provider } = providerWith({ around: [[]] });
+  await assert.rejects(
+    () =>
+      searchFood(provider, {
+        location: CENTER,
+        budgetMin: 200,
+        budgetPerPerson: 100,
+      }),
+    /下限（200）不能高于上限（100）/,
+  );
+});
+
 test("selectFoodCandidates 高分店不足时放宽评分门槛", () => {
   const selection = selectFoodCandidates(
     [

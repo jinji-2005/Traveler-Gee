@@ -62,11 +62,19 @@ export const foodSearchSchema = Type.Object({
       description: "用餐时段；lunch 11:30-13:30，dinner 17:30-19:30，any 不校验营业时间",
     }),
   ),
+  budgetMin: Type.Optional(
+    Type.Integer({
+      minimum: 1,
+      maximum: 5000,
+      description:
+        "人均下限（元），用于「一百多」「一百大几十」「150 以上」这类说法；和 budgetPerPerson 一起构成区间",
+    }),
+  ),
   budgetPerPerson: Type.Optional(
     Type.Integer({
       minimum: 1,
       maximum: 5000,
-      description: "人均预算（元）；只过滤有报价的店，无报价会标注「人均未知」",
+      description: "人均上限（元）；「100 以内」只传这个，不传下限",
     }),
   ),
   radiusMeters: Type.Optional(
@@ -80,6 +88,7 @@ export interface FoodSearchParams {
   city?: string;
   cuisine?: string;
   mealTime?: MealTime;
+  budgetMin?: number;
   budgetPerPerson?: number;
   radiusMeters?: number;
   limit?: number;
@@ -106,6 +115,7 @@ export function selectFoodCandidates(
   options: {
     radiusMeters: number;
     mealTime: MealTime;
+    budgetMin?: number;
     budgetPerPerson?: number;
     limit: number;
   },
@@ -118,6 +128,13 @@ export function selectFoodCandidates(
     if (distance > options.radiusMeters) continue;
     const covered = coversMealTime(poi.openTime, options.mealTime);
     if (covered === false) continue;
+    if (
+      options.budgetMin !== undefined &&
+      poi.costYuan !== undefined &&
+      poi.costYuan < options.budgetMin
+    ) {
+      continue;
+    }
     if (
       options.budgetPerPerson !== undefined &&
       poi.costYuan !== undefined &&
@@ -218,6 +235,7 @@ export interface FoodSearchResult {
     city?: string;
     cuisine: string;
     mealTime: MealTime;
+    budgetMin?: number;
     budgetPerPerson?: number;
     radiusMeters: number;
   };
@@ -247,6 +265,15 @@ export async function searchFood(
   params: FoodSearchParams,
   signal?: AbortSignal,
 ): Promise<FoodSearchResult> {
+  if (
+    params.budgetMin !== undefined &&
+    params.budgetPerPerson !== undefined &&
+    params.budgetMin > params.budgetPerPerson
+  ) {
+    throw new Error(
+      `人均下限（${params.budgetMin}）不能高于上限（${params.budgetPerPerson}）；「100 左右」请用 min=85/max=115 这类区间`,
+    );
+  }
   const cuisine = resolveCuisineKeyword(params.cuisine, params.city);
   const radiusMeters = params.radiusMeters ?? DEFAULT_RADIUS_METERS;
   const mealTime = params.mealTime ?? "any";
@@ -276,7 +303,13 @@ export async function searchFood(
   }
 
   let pois = mergePois([...around, ...text]);
-  const options = { radiusMeters, mealTime, budgetPerPerson: params.budgetPerPerson, limit };
+  const options = {
+    radiusMeters,
+    mealTime,
+    budgetMin: params.budgetMin,
+    budgetPerPerson: params.budgetPerPerson,
+    limit,
+  };
   let selection = selectFoodCandidates(pois, params.location, options);
 
   if (selection.candidates.length === 0) {
@@ -336,6 +369,7 @@ export async function searchFood(
       city: params.city,
       cuisine,
       mealTime,
+      budgetMin: params.budgetMin,
       budgetPerPerson: params.budgetPerPerson,
       radiusMeters,
     },
@@ -397,7 +431,7 @@ export function createFoodSearchTool(provider: PlaceProvider) {
     name: "amap_search_food",
     label: "推荐附近餐厅",
     description:
-      "按当前位置、菜系、人均预算和用餐时段找餐厅：合并周边与城市关键词结果，过滤评分过低/超预算/饭点关门，返回评分、人均、营业时间、招牌菜和直线距离。找吃的优先用它，不要再用 amap_search_nearby 泛搜「美食」。",
+      "按当前位置、菜系、人均区间和用餐时段找餐厅：合并周边与城市关键词结果，过滤低分/超预算/低于预算下限/饭点关门，返回评分、人均、营业时间、招牌菜和直线距离。找吃的优先用它，不要再用 amap_search_nearby 泛搜「美食」。",
     parameters: foodSearchSchema,
     async execute(_toolCallId, params, signal) {
       const location = parseLngLat(params.location);
@@ -411,6 +445,7 @@ export function createFoodSearchTool(provider: PlaceProvider) {
           city: params.city?.trim() || undefined,
           cuisine: params.cuisine?.trim() || undefined,
           mealTime: params.mealTime ?? "any",
+          budgetMin: params.budgetMin,
           budgetPerPerson: params.budgetPerPerson,
           radiusMeters: params.radiusMeters,
           limit: params.limit,
