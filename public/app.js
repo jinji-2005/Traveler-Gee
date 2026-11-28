@@ -51,9 +51,8 @@ const state = {
   stopping: false,
   eventSource: null,
   current: null,
-  /** 本轮（一次用户提问到 done）产生的助手消息，用于回答完成后统一收起过程 */
+  /** 一轮回复共用一条进度栏。 */
   turn: null,
-  toolChips: new Map(),
   mapMode: "svg",
   amap: null,
   amapMap: null,
@@ -276,6 +275,8 @@ function handleEvent(event) {
       state.plans = event.plans ?? [];
       state.activePlanId = event.selectedPlanId ?? null;
       state.planProposal = event.planProposal ?? null;
+      if (event.busy) resumeTurn(event.turnId);
+      else settleTurn();
       setBusy(event.busy, event.turnId);
       renderUsage(event.usage);
       renderPlans();
@@ -288,6 +289,8 @@ function handleEvent(event) {
       }
       break;
     case "status":
+      if (event.busy) beginTurn();
+      else settleTurn();
       setBusy(event.busy, event.turnId);
       if (event.note) showToast(event.note, 5000);
       break;
@@ -301,10 +304,10 @@ function handleEvent(event) {
       appendThinking(event.text);
       break;
     case "tool_start":
-      addToolChip(event);
+      addToolStep(event);
       break;
     case "tool_end":
-      finishToolChip(event);
+      finishToolStep(event);
       break;
     case "ask":
       renderAsk(event.ask);
@@ -336,7 +339,7 @@ function handleEvent(event) {
       renderMap();
       break;
     case "interrupted":
-      finishAssistant();
+      settleTurn("已停止");
       appendNotice("已停止生成。");
       break;
     case "usage":
@@ -346,8 +349,8 @@ function handleEvent(event) {
       settleTurn();
       break;
     case "error":
+      settleTurn("生成失败");
       appendNotice(event.message || "服务端返回错误");
-      settleTurn();
       break;
     default:
       break;
@@ -356,119 +359,186 @@ function handleEvent(event) {
 
 /* ---------------- 对话渲染 ---------------- */
 
-function beginAssistant() {
-  finishAssistant();
-  const wrap = el("div", "msg msg-assistant");
-  const tools = el("div", "msg-tools");
-  const card = el("div", "assistant-card");
-  const body = el("div", "md");
-  body.dataset.streaming = "1";
-  card.append(body);
-  wrap.append(tools, card);
-  els.log.append(wrap);
-  state.current = { wrap, tools, body, text: "", thinking: null };
-  if (state.turn) state.turn.wraps.push(wrap);
+function beginTurn() {
+  if (state.turn) return state.turn;
+
+  const element = el("details", "trace is-running");
+  const summary = el("summary", "trace-toggle");
+  const title = el("span", "trace-title", "思考中");
+  const preview = el("span", "trace-preview");
+  preview.setAttribute("aria-hidden", "true");
+  const previewFlow = el("span", "trace-preview-flow");
+  previewFlow.append(el("span", "trace-preview-line is-placeholder", "正在准备回复…"));
+  preview.append(previewFlow);
+  const previewObserver = new ResizeObserver(() => {
+    const height = preview.clientHeight;
+    if (height === 0) return;
+    const offset = Math.max(0, previewFlow.offsetHeight - height);
+    previewFlow.style.translate = `0 ${-offset}px`;
+    preview.classList.toggle("is-overflowing", offset > 0);
+  });
+  previewObserver.observe(previewFlow);
+  previewObserver.observe(preview);
+  const meta = el("span", "trace-meta");
+  meta.hidden = true;
+  summary.append(el("span", "trace-dot"), title, meta, el("span", "trace-chevron"), preview);
+
+  const body = el("ol", "trace-body");
+  body.tabIndex = 0;
+  body.setAttribute("aria-label", "思考和工具调用记录");
+  element.append(summary, body);
+  element.addEventListener("toggle", () => {
+    if (element.open && state.turn?.element === element) body.scrollTop = body.scrollHeight;
+  });
+
+  state.turn = {
+    element, title, preview, previewFlow, previewObserver, meta, body,
+    startedAt: performance.now(),
+    steps: 0,
+    tools: new Map(),
+    thinking: null,
+    lastNarration: null,
+    frame: null,
+  };
+  els.log.append(element);
   scrollToBottom();
+  return state.turn;
+}
+
+function resumeTurn(turnId) {
+  // 服务端会重放当前回合的事件，先清掉断线前的草稿以免重复。
+  const previous = state.turn;
+  previous?.previewObserver.disconnect();
+  state.current?.wrap?.remove();
+  state.current = null;
+  state.turn = null;
+  const turn = beginTurn();
+  if (previous && turnId === state.turnId) {
+    turn.startedAt = previous.startedAt;
+    turn.element.open = previous.element.open;
+    previous.element.replaceWith(turn.element);
+  } else {
+    previous?.element.remove();
+  }
+}
+
+function beginAssistant() {
+  finishAssistant(true);
+  if (state.turn) state.turn.thinking = null;
+  state.current = { wrap: null, body: null, text: "" };
 }
 
 function appendDelta(text) {
   if (!state.current) beginAssistant();
   const current = state.current;
+  if (state.turn) state.turn.thinking = null;
+  const follow = els.log.scrollHeight - els.log.scrollTop - els.log.clientHeight < 48;
   current.text += text;
+  if (!current.body) {
+    if (!current.text.trim()) return;
+    current.body = el("div", "md");
+    current.body.dataset.streaming = "1";
+    current.wrap = assistantMessage(current.body);
+    els.log.append(current.wrap);
+  }
   current.body.textContent = current.text;
-  scrollToBottom();
+  if (follow) scrollToBottom();
 }
 
 function appendThinking(text) {
-  if (!state.current) beginAssistant();
-  const current = state.current;
-  if (!current.thinking) {
-    current.thinking = el("div", "thinking");
-    current.wrap.prepend(current.thinking);
+  if (!state.turn?.thinking && !text.trim()) return;
+  const turn = beginTurn();
+  queueTraceScroll(turn);
+  if (!turn.thinking) {
+    const entry = el("li", "trace-entry trace-thinking");
+    const full = document.createTextNode("");
+    const preview = appendTracePreview(turn, "");
+    turn.thinking = { full, preview };
+    entry.append(full);
+    turn.body.append(entry);
   }
-  current.thinking.textContent = (current.thinking.textContent + text).slice(-240);
-  scrollToBottom();
+  turn.thinking.full.appendData(text);
+  turn.thinking.preview.appendData(text);
 }
 
-function finishAssistant() {
+function appendTracePreview(turn, text, kind = "") {
+  turn.previewFlow.querySelector(".is-placeholder")?.remove();
+  const line = el("span", "trace-preview-line");
+  if (kind) line.classList.add(kind);
+  const content = document.createTextNode(text);
+  line.append(content);
+  turn.previewFlow.append(line);
+  return content;
+}
+
+function finishAssistant(intermediate = false) {
   const current = state.current;
-  if (!current) return;
   state.current = null;
+  if (!current?.body) return;
+
   delete current.body.dataset.streaming;
-  if (current.text.trim()) {
-    current.body.innerHTML = renderMarkdown(current.text);
-  } else {
-    current.body.remove();
+  current.body.innerHTML = renderMarkdown(current.text);
+  if (intermediate) {
+    const turn = beginTurn();
+    queueTraceScroll(turn);
+    const entry = el("li", "trace-entry trace-narration");
+    entry.append(current.body);
+    turn.body.append(entry);
+    turn.lastNarration = entry;
+    appendTracePreview(turn, entry.textContent);
+    current.wrap.remove();
   }
-  // 本轮还没结束（可能还要接着调工具），过程先留在屏幕上，等 done 统一收起
-  scrollToBottom();
 }
 
-function wrapText(wrap) {
-  return wrap.querySelector(".md")?.textContent.trim() ?? "";
+function assistantMessage(body) {
+  const wrap = el("div", "msg msg-assistant");
+  const card = el("div", "assistant-card");
+  card.append(body);
+  wrap.append(card);
+  return wrap;
 }
 
-/** 一轮回答结束：把本轮的思考、工具调用和中间旁白收成一行，只留最终回答 */
-function settleTurn() {
+function queueTraceScroll(turn) {
+  if (turn.frame !== null) return;
+  const { element, body } = turn;
+  const follow = element.open && body.scrollHeight - body.scrollTop - body.clientHeight < 24;
+  turn.frame = requestAnimationFrame(() => {
+    turn.frame = null;
+    if (follow && element.open) body.scrollTop = body.scrollHeight;
+  });
+}
+
+function settleTurn(label = "思考过程") {
   const turn = state.turn;
-  state.turn = null;
+  const hasAnswer = Boolean(state.current?.body);
   finishAssistant();
   if (!turn) return;
 
-  const wraps = turn.wraps.filter((wrap) => wrap.isConnected);
-  if (wraps.length === 0) return;
-
-  // 最后一条有正文（或错误提示）的消息就是回答，其余都算过程
-  const answer = [...wraps]
-    .reverse()
-    .find((wrap) => wrapText(wrap) !== "" || wrap.querySelector(".notice"));
-  const steps = wraps.reduce(
-    (sum, wrap) => sum + wrap.querySelectorAll(".tool-chip").length,
-    0,
-  );
-  const hasThinking = wraps.some((wrap) => wrap.querySelector(".thinking"));
-  if (steps === 0 && !hasThinking) return;
-
-  const trace = el("div", "trace");
-  const toggle = el("button", "trace-toggle");
-  toggle.type = "button";
-  toggle.setAttribute("aria-expanded", "false");
-  toggle.append(el("span", "trace-dot"));
-
-  const parts = ["思考过程"];
-  if (steps > 0) parts.push(`${steps} 个步骤`);
-  const seconds = (performance.now() - turn.startedAt) / 1000;
-  if (seconds >= 1) parts.push(seconds >= 10 ? `${Math.round(seconds)}s` : `${seconds.toFixed(1)}s`);
-  toggle.append(el("span", "trace-summary", parts.join(" · ")), el("span", "trace-chevron", "›"));
-
-  const body = el("div", "trace-body");
-  body.hidden = true;
-
-  // 摘要行放在回答前面；没有回答的话就放在第一条过程消息的位置
-  if (answer) answer.prepend(trace);
-  else wraps[0].parentNode?.insertBefore(trace, wraps[0]);
-
-  for (const wrap of wraps) {
-    if (wrap === answer) {
-      wrap.querySelectorAll(".thinking, .msg-tools").forEach((node) => body.append(node));
-      continue;
-    }
-    // 中间过程整条收走：旁白卡片也一起折进去，展开还能看到
-    while (wrap.firstChild) body.append(wrap.firstChild);
-    wrap.remove();
+  state.turn = null;
+  turn.previewObserver.disconnect();
+  if (!hasAnswer && turn.lastNarration) {
+    // 工具调用后没有新正文时，仍保留最后一句可见回复。
+    turn.element.after(assistantMessage(turn.lastNarration.firstElementChild));
+    turn.lastNarration.remove();
   }
-
-  toggle.addEventListener("click", () => {
-    const open = toggle.getAttribute("aria-expanded") === "true";
-    toggle.setAttribute("aria-expanded", String(!open));
-    trace.classList.toggle("is-open", !open);
-    body.hidden = open;
-    scrollToBottom();
-  });
-
-  trace.append(toggle, body);
-  state.toolChips.clear();
-  scrollToBottom();
+  if (!turn.body.childElementCount) {
+    turn.element.remove();
+    return;
+  }
+  for (const step of turn.tools.values()) {
+    step.row.dataset.status = "stopped";
+    step.meta.textContent = "未完成";
+    step.icon.textContent = "–";
+  }
+  turn.element.classList.remove("is-running");
+  turn.title.textContent = label;
+  turn.preview.remove();
+  const parts = [];
+  if (turn.steps > 0) parts.push(`${turn.steps} 次工具调用`);
+  const seconds = (performance.now() - turn.startedAt) / 1000;
+  if (seconds >= 1) parts.push(`${seconds.toFixed(seconds >= 10 ? 0 : 1)} 秒`);
+  turn.meta.textContent = parts.join(" · ");
+  turn.meta.hidden = parts.length === 0;
 }
 
 function appendUser(text) {
@@ -479,9 +549,7 @@ function appendUser(text) {
 }
 
 function appendNotice(message) {
-  if (!state.current) beginAssistant();
-  const notice = el("div", "notice", message);
-  state.current.body.after(notice);
+  els.log.append(assistantMessage(el("div", "notice", message)));
   scrollToBottom();
 }
 
@@ -494,13 +562,9 @@ function renderHistory(items) {
       appendUser(item.text);
       continue;
     }
-    const wrap = el("div", "msg msg-assistant");
-    const card = el("div", "assistant-card");
     const body = el("div", "md");
     body.innerHTML = renderMarkdown(item.text);
-    card.append(body);
-    wrap.append(card);
-    els.log.append(wrap);
+    els.log.append(assistantMessage(body));
   }
   scrollToBottom();
 }
@@ -615,26 +679,37 @@ function buildAskReply(questions, answers) {
   return ["出发前信息确认：", ...lines].join("\n");
 }
 
-function addToolChip(event) {
-  if (!state.current) beginAssistant();
-  const chip = el("span", "tool-chip");
-  chip.dataset.id = event.toolCallId;
-  const spin = el("span", "spin");
-  const label = el("span", "tool-label", event.label || event.toolName);
-  const detail = el("span", "tool-detail", event.detail || "");
-  chip.append(spin, label, detail);
-  state.current.tools.append(chip);
-  state.toolChips.set(event.toolCallId, chip);
-  scrollToBottom();
+function addToolStep(event) {
+  finishAssistant(true);
+  const turn = beginTurn();
+  queueTraceScroll(turn);
+  turn.thinking = null;
+
+  const row = el("li", "trace-entry trace-tool");
+  row.dataset.status = "running";
+  const label = event.label || event.toolName;
+  const icon = el("span", "trace-tool-state");
+  icon.setAttribute("aria-hidden", "true");
+  const detail = el("span", "trace-tool-detail", event.detail);
+  if (event.detail) detail.title = event.detail;
+  const meta = el("span", "trace-tool-meta", "进行中");
+  row.append(icon, el("span", "trace-tool-label", label), detail, meta);
+  turn.body.append(row);
+  turn.tools.set(event.toolCallId, { row, icon, meta });
+  turn.steps += 1;
+  appendTracePreview(turn, label, "is-tool");
 }
 
-function finishToolChip(event) {
-  const chip = state.toolChips.get(event.toolCallId);
-  if (!chip) return;
-  chip.classList.add(event.ok ? "is-done" : "is-error");
-  const seconds = (event.durationMs / 1000).toFixed(event.durationMs >= 1000 ? 1 : 2);
-  chip.append(el("span", "tool-time", ` · ${seconds}s`));
-  state.toolChips.delete(event.toolCallId);
+function finishToolStep(event) {
+  const turn = state.turn;
+  const step = turn?.tools.get(event.toolCallId);
+  if (!step) return;
+  step.row.dataset.status = event.ok ? "done" : "error";
+  step.icon.textContent = event.ok ? "✓" : "!";
+  step.meta.textContent = event.ok
+    ? `${(event.durationMs / 1000).toFixed(event.durationMs >= 1000 ? 1 : 2)}s`
+    : "失败";
+  turn.tools.delete(event.toolCallId);
 }
 
 /* ---------------- 状态 ---------------- */
@@ -839,7 +914,7 @@ async function send(rawText) {
   if (state.sessionId !== sessionId || state.busy) return;
 
   appendUser(text);
-  state.turn = { wraps: [], startedAt: performance.now() };
+  beginTurn();
   els.input.value = "";
   autoGrow();
   setBusy(true);
@@ -859,6 +934,7 @@ async function send(rawText) {
   } catch (error) {
     if (state.sessionId !== sessionId) return;
     setBusy(false);
+    settleTurn("发送失败");
     appendNotice(error.message);
   }
 }
@@ -3488,8 +3564,8 @@ function resetUi() {
   state.draftPlan = null;
   state.skipped.clear();
   state.current = null;
+  state.turn?.previewObserver.disconnect();
   state.turn = null;
-  state.toolChips.clear();
   setBusy(false);
   els.log.innerHTML = welcomeHTML;
   els.input.value = "";
