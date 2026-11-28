@@ -1086,3 +1086,11 @@ CLI 只能看文本，答辩演示需要地图、时间轴和多方案对比。�
   README、`AGENTS.md` 目录与提交 scope（`cli` 换成 `web`）、`docs/architecture.md`、`docs/amap-tools.md`、
   架构图及相关代码注释同步去掉 CLI。系统提示词内容未改。
 - 验证：`npm run typecheck` 通过，`npm test` 全部通过；全仓 `grep` 除历史 dev-log 外无 CLI 入口残留。
+
+## 2026-11-28 架构图视觉重做
+
+- 背景：上一版架构图有绕行的长虚线、折线箭头和大段纯文字列表，观感杂乱。
+- 变更：`docs/assets/architecture.svg` 按「客户端 / 服务端 / 外部」三栏重排，Agent 核心单独成组；
+  连线全部改为直线，浏览器侧的高德 JS API 改为卡片内标签，去掉绕图一周的虚线；卡片统一圆点标识、轻阴影与间距。
+  模块与依赖关系不变。
+- 验证：Chrome 1x / 2x 渲染检查无遮挡、无溢出。
