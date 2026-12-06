@@ -22,10 +22,28 @@ export interface AmapConfig {
   turnRequestLimit?: number;
 }
 
+/** 模型接受的输入类型，与 Pi 的 `ModelInputModality` 保持一致 */
+export type LlmInputModality = "text" | "image";
+
+/**
+ * 可选的视觉模型端点。
+ * 只有当视觉模型和文本模型不是同一套 baseUrl / apiKey 时才需要配置；
+ * 同一端点只换模型名时，直接改 LLM_MODEL 并设置 LLM_INPUT=text,image 即可。
+ */
+export interface LlmVisionConfig {
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+}
+
 export interface LlmConfig {
   baseUrl: string;
   apiKey: string;
   model: string;
+  /** 主模型能接受的输入类型，来自 LLM_INPUT；不含 image 时拒绝携带图片的请求 */
+  input: LlmInputModality[];
+  /** 单独一套端点的视觉模型；有图回合优先使用它 */
+  vision?: LlmVisionConfig;
   contextWindow: number;
   maxTokens: number;
 }
@@ -71,6 +89,56 @@ function loadDotEnv(): void {
 }
 
 /**
+ * 解析 LLM_INPUT。
+ * 默认只有文本；写错时直接报错而不是悄悄退化成文本，
+ * 否则用户会以为图片已经发出去了。
+ */
+function readLlmInput(env: NodeJS.ProcessEnv): LlmInputModality[] {
+  const raw = readTrimmed(env, "LLM_INPUT");
+  if (!raw) return ["text"];
+  const parts = raw.split(",").map((part) => part.trim().toLowerCase()).filter(Boolean);
+  const invalid = parts.filter((part) => part !== "text" && part !== "image");
+  if (invalid.length > 0) {
+    throw new ConfigError(
+      `LLM_INPUT 只能写成 text 或 text,image，无法识别：${invalid.join("、")}。` +
+        "换用支持视觉的模型时设为 LLM_INPUT=text,image，并确认 LLM_MODEL 也是视觉模型。",
+    );
+  }
+  if (!parts.includes("text")) {
+    throw new ConfigError("LLM_INPUT 必须包含 text，例如 LLM_INPUT=text,image。");
+  }
+  return parts.includes("image") ? ["text", "image"] : ["text"];
+}
+
+/**
+ * 读取可选的视觉模型端点。
+ * 优先级：LLM_VISION_BASE_URL / LLM_VISION_API_KEY 覆盖主端点，缺省时沿用主端点；
+ * LLM_VISION_MODEL 是启用开关，只设它就能在同一端点换用视觉模型。
+ */
+function readVisionConfig(
+  env: NodeJS.ProcessEnv,
+  base: { baseUrl: string; apiKey: string },
+): LlmVisionConfig | undefined {
+  const model = readTrimmed(env, "LLM_VISION_MODEL");
+  const visionBaseUrl = readTrimmed(env, "LLM_VISION_BASE_URL");
+  const visionApiKey = readTrimmed(env, "LLM_VISION_API_KEY");
+  if (!model) {
+    if (visionBaseUrl || visionApiKey) {
+      throw new ConfigError(
+        "已设置 LLM_VISION_BASE_URL 或 LLM_VISION_API_KEY，但缺少 LLM_VISION_MODEL。" +
+          "请补上视觉模型名，例如 LLM_VISION_MODEL=qwen-vl-max；若视觉模型就在原端点，只填这一项即可。",
+      );
+    }
+    return undefined;
+  }
+  return {
+    baseUrl: (visionBaseUrl ?? base.baseUrl).replace(/\/+$/, ""),
+    apiKey: visionApiKey ?? base.apiKey,
+    model,
+  };
+}
+
+/**
  * 读取并校验运行配置。
  * 密钥只从环境变量读取，绝不落盘到代码或文档中。
  */
@@ -92,13 +160,25 @@ export function loadAppConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     if (!apiKey || !model) {
       throw new ConfigError("已设置 LLM_BASE_URL，但缺少 LLM_API_KEY 或 LLM_MODEL。");
     }
+    const baseUrl = llmBaseUrl.replace(/\/+$/, "");
     llm = {
-      baseUrl: llmBaseUrl.replace(/\/+$/, ""),
+      baseUrl,
       apiKey,
       model,
+      input: readLlmInput(env),
+      vision: readVisionConfig(env, { baseUrl, apiKey }),
       contextWindow: readPositiveInt(env, "LLM_CONTEXT_WINDOW", 128_000),
       maxTokens: readPositiveInt(env, "LLM_MAX_TOKENS", 8_192),
     };
+  } else if (
+    readTrimmed(env, "LLM_VISION_MODEL") ||
+    readTrimmed(env, "LLM_VISION_BASE_URL") ||
+    readTrimmed(env, "LLM_VISION_API_KEY")
+  ) {
+    throw new ConfigError(
+      "已设置视觉模型（LLM_VISION_*），但缺少 LLM_BASE_URL / LLM_API_KEY / LLM_MODEL。" +
+        "视觉模型复用主模型的上下文窗口等参数，请先配好主模型，或直接在 LLM_MODEL 里填视觉模型。",
+    );
   }
 
   return {

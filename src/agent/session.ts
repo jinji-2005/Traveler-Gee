@@ -16,7 +16,8 @@ import { createTravelTools, loadSkillInstructions } from "../skills/index.js";
 import { TripPlanStore } from "../trip/store.js";
 import { TRIP_SCALE_INSTRUCTIONS } from "../trip/limits.js";
 import { detectOutOfScope, OUT_OF_SCOPE_REPLY } from "../utils/scope.js";
-import { createModelRuntime, resolveModel } from "./model.js";
+import { createModelRuntime, resolveModels } from "./model.js";
+import type { ImageContent } from "@earendil-works/pi-ai/compat";
 import { TRAVEL_AGENT_SYSTEM_PROMPT } from "./system-prompt.js";
 
 export interface CreateTravelSessionOptions {
@@ -45,7 +46,11 @@ export interface TravelSession {
   tools: ToolDefinition[];
   tripStore: TripPlanStore;
   planning: PlanningRoutes;
-  prompt(text: string, signal?: AbortSignal): Promise<TravelPromptResult>;
+  /** 带图回合实际使用的模型是否接受 image 输入；Web 层据此拒绝或放行图片 */
+  supportsImages: boolean;
+  /** 带图回合的模型名，用于给用户的中文报错 */
+  imageModelName: string;
+  prompt(text: string, signal?: AbortSignal, images?: ImageContent[]): Promise<TravelPromptResult>;
   dispose(): void;
 }
 
@@ -75,7 +80,11 @@ export async function createTravelSession(
   if (options.extraTools?.length) tools.push(...options.extraTools);
 
   const modelRuntime = await createModelRuntime(config);
-  const model = await resolveModel(modelRuntime, config);
+  const models = await resolveModels(modelRuntime, config);
+  // 带图回合：显式配置了视觉模型就用它，否则用主模型（LLM_INPUT 声明支持图片时）。
+  const imageModel = models.vision ?? models.text;
+  const supportsImages = imageModel.input.includes("image");
+  let activeModel = models.text;
 
   // 运行期 Agent 只使用本项目的旅行提示词与工具，不加载编码类技能和 AGENTS.md，
   // 保证行为可复现。需要引入 Pi skills 时，把 noSkills 改为 false 即可。
@@ -103,7 +112,7 @@ export async function createTravelSession(
   const { session } = await createAgentSession({
     cwd: config.projectRoot,
     modelRuntime,
-    model,
+    model: activeModel,
     thinkingLevel: "medium",
     noTools: "builtin",
     customTools: tools,
@@ -118,18 +127,34 @@ export async function createTravelSession(
     tools,
     tripStore,
     planning,
-    async prompt(text, signal) {
+    supportsImages,
+    imageModelName: imageModel.name,
+    async prompt(text, signal, images) {
       signal?.throwIfAborted();
       // 能力边界的第一道闸：越界问题不发给模型，直接回固定话术。
       // 提示词和工具层还会各自兜一层，这里保证「直接明确拒绝」不依赖模型发挥。
       if (detectOutOfScope(text)) return { refused: OUT_OF_SCOPE_REPLY };
+      const wantsImages = Boolean(images?.length);
+      if (wantsImages && !supportsImages) {
+        throw new Error(
+          `当前模型 ${imageModel.name} 不支持图片输入，请在 .env 设置 LLM_INPUT=text,image 并换用支持视觉的模型。`,
+        );
+      }
+      // 带图回合切到视觉模型，文本回合切回主模型；setModel 只影响本会话，不落盘。
+      const nextModel = wantsImages ? imageModel : models.text;
+      if (nextModel !== activeModel) {
+        await session.setModel(nextModel);
+        activeModel = nextModel;
+      }
       await session.sendCustomMessage({
         customType: "travel_workspace",
         display: false,
         content: buildTravelContext(tripStore.snapshot()),
       }, { deliverAs: "nextTurn" });
       signal?.throwIfAborted();
-      await withAmapTurnBudget(config.amap.turnRequestLimit ?? 48, () => session.prompt(text));
+      await withAmapTurnBudget(config.amap.turnRequestLimit ?? 48, () =>
+        session.prompt(text, wantsImages ? { images } : undefined),
+      );
       return {};
     },
     dispose: () => session.dispose(),

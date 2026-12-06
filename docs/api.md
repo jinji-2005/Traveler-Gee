@@ -7,16 +7,19 @@
 | 方法与路径 | 请求 | 成功响应 |
 | --- | --- | --- |
 | GET `/api/health` | 无 | `{ok,uptimeSeconds}` |
-| GET `/api/config` | 无 | `{hasMap,amapJsKey,amapJsSecurityCode,model,dataPrefix}`；浏览器地图配置可为空 |
+| GET `/api/config` | 无 | `{hasMap,amapJsKey,amapJsSecurityCode,model,imageInput,imageInputHint,dataPrefix}`；浏览器地图配置可为空 |
 | GET `/api/sessions` | 无 | `{sessions:[{id,title,lastActive,busy,turns,plans}]}` |
 | POST `/api/sessions` | 无 | 201 `{sessionId,plans,selectedPlanId}` |
 | GET `/api/sessions/:id` | 无 | `{sessionId,busy,plans,selectedPlanId,history}`，历史项为 `{role,text}` |
 | DELETE `/api/sessions/:id` | 无 | `{ok:true}`，结束会话并关闭 SSE 连接 |
-| POST `/api/sessions/:id/messages` | `{text}`，去掉首尾空白后 1–4000 字符 | 202 `{accepted:true,turnId}`，订阅 SSE 获取回复 |
+| POST `/api/sessions/:id/messages` | `{text,images?}`，去掉首尾空白后 1–4000 字符；`images` 为 data URL 或裸 base64 数组 | 202 `{accepted:true,turnId}`，订阅 SSE 获取回复 |
 | POST `/api/sessions/:id/messages/abort` | `{turnId}` | 当前回合返回 202 `{accepted:true}`；已结束或其他回合返回 200 `{accepted:false}` |
 | GET `/api/sessions/:id/events` | 无 | `text/event-stream` |
 | GET `/api/sessions/:id/places` | `q` 必填，最多 50 字符；`city` 可选 | `{items:[{name,address,location:{lng,lat}}]}`，最多 6 项 |
 | GET `/api/sessions/:id/stops/photo` | `name` 必填，最多 60 字符；`location` 为 `"经度,纬度"`；`city` 可选 | `{item:{name,address,photos}}`，`photos` 最多 8 张且仅来自高德图片域名；找不到地点返回 404 |
+
+- `images` 每轮最多 4 张，单张解码后 ≤ 5MB，总量 ≤ 16MB；只接受 PNG、JPEG、WebP（按文件头判断）。服务端统一把长边缩到 1568px 并转成 JPEG 后交给模型。
+- 当前模型未声明图片输入（`LLM_INPUT` 不含 `image`）时，带图请求返回 400 并说明怎么改 `.env`；不会把图片静默丢弃。`/api/config` 的 `imageInput` 给前端做同样的提示，沿用 Pi 登录模型、能力未知时为 `null`；`imageInputHint` 是可直接展示的中文文案。
 
 ## 工作区和行程
 

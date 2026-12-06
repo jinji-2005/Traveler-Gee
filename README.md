@@ -63,6 +63,10 @@ LLM_MODEL=deepseek-chat
 
 三项都留空时，会沿用 Pi 已登录的模型（先运行 `pi`，用 `/login` 登录一个提供商）。
 
+网页支持在消息里带图片（选图、粘贴或拖入）。要启用它，把 `LLM_MODEL` 换成视觉模型并设置
+`LLM_INPUT=text,image`；视觉模型在另一套端点时，再补 `LLM_VISION_BASE_URL / LLM_VISION_API_KEY /
+LLM_VISION_MODEL`。不配置时带图请求会收到明确的中文提示，不会悄悄丢图。
+
 **4. 验证高德链路**
 
 ```bash
@@ -85,6 +89,7 @@ npm run web            # 打开 http://127.0.0.1:3000
 |---|---|---|
 | `AMAP_KEY` | 是 | 高德「Web 服务」Key，在 [高德开放平台控制台](https://console.amap.com/dev/key/app) 申请 |
 | `LLM_BASE_URL` / `LLM_API_KEY` / `LLM_MODEL` | 否 | 任意 OpenAI 兼容网关；不填则使用 `pi` 中 `/login` 过的模型 |
+| `LLM_INPUT` / `LLM_VISION_*` | 否 | 图片输入：`LLM_INPUT=text,image` 声明主模型支持视觉；视觉模型在另一套端点时再填 `LLM_VISION_BASE_URL` / `LLM_VISION_API_KEY` / `LLM_VISION_MODEL` |
 | `AMAP_JS_KEY` / `AMAP_JS_SECURITY_CODE` | 否 | 高德「Web 端（JS API）」Key 与安全密钥，用于可交互地图，在 [高德开放平台控制台](https://console.amap.com/dev/key/app) 申请；不填时降级为 SVG 示意图 |
 | `WEB_HOST` / `WEB_PORT` | 否 | 默认 `127.0.0.1:3000` |
 

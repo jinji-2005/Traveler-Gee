@@ -431,6 +431,22 @@ button {
   font-size: 13.5px;
 }
 
+/* 用户消息里的图片：只做缩略预览，点击不放大，避免和历史记录抢交互 */
+.bubble-user-images {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 8px;
+}
+
+.bubble-user-images img {
+  width: 74px;
+  height: 74px;
+  object-fit: cover;
+  border-radius: 9px;
+  display: block;
+}
+
 .assistant-card {
   background: var(--card);
   border: 1px solid var(--line);
@@ -909,6 +925,64 @@ button {
   box-shadow: 0 0 0 3px rgba(184, 72, 47, 0.12);
 }
 
+/* 拖拽进入时给输入框一个明确的落点提示 */
+.composer.is-dragover .composer-field {
+  border-color: var(--accent);
+  border-style: dashed;
+  background: rgba(184, 72, 47, 0.06);
+}
+
+/* 待发送图片的缩略图条：选图后出现在输入框上方，不挤占正文的宽度 */
+.composer-images {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px 10px 0;
+}
+
+.composer-images[hidden] {
+  display: none;
+}
+
+.composer-image {
+  position: relative;
+  width: 46px;
+  height: 46px;
+  border-radius: 9px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  background: var(--paper);
+}
+
+.composer-image img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.composer-image-remove {
+  position: absolute;
+  top: 1px;
+  right: 1px;
+  width: 17px;
+  height: 17px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: rgba(35, 31, 27, 0.72);
+  color: #fff;
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.composer-image-remove:hover {
+  background: var(--accent);
+}
+
 .composer textarea {
   display: block;
   width: 100%;
@@ -941,7 +1015,8 @@ button {
 }
 
 .send-btn,
-.new-session-btn {
+.new-session-btn,
+.image-pick-btn {
   width: 30px;
   height: 30px;
   padding: 0;
@@ -967,25 +1042,29 @@ button {
   transform: scale(1.05);
 }
 
-/* 「新会话」是次要动作：只描边，不填色，别抢发送按钮的视觉重量 */
-.new-session-btn {
+/* 「新会话」「添加图片」是次要动作：只描边，不填色，别抢发送按钮的视觉重量 */
+.new-session-btn,
+.image-pick-btn {
   border: 1px solid var(--line-strong);
   background: transparent;
   color: var(--muted);
 }
 
-.new-session-btn:hover {
+.new-session-btn:hover:not(:disabled),
+.image-pick-btn:hover:not(:disabled) {
   border-color: var(--ink);
   color: var(--ink);
 }
 
 .send-btn:focus-visible,
-.new-session-btn:focus-visible {
+.new-session-btn:focus-visible,
+.image-pick-btn:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
 
-.send-btn:disabled {
+.send-btn:disabled,
+.image-pick-btn:disabled {
   opacity: 0.45;
   cursor: not-allowed;
 }

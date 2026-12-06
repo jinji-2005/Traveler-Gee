@@ -1250,3 +1250,13 @@ CLI 只能看文本，答辩演示需要地图、时间轴和多方案对比。�
 
 - 内嵌图片后两天方案约 2.7 MB；后续可降质、只嵌 1 张或改成懒加载。
 - 冷门地点没有高德图库照片时不显示卡片。
+## 2026-11-28 Web 消息支持图片输入
+
+- **背景** 用户常拿行程截图、景点照片或手写计划来提问，纯文本输入要重新描述一遍；Pi SDK 的消息通道本身支持 `ImageContent`，但模型注册时写死了 `input: ["text"]`，即使换成视觉模型也收不到图。
+- **变更**
+  - `config.ts` 新增 `LLM_INPUT`（`text` 或 `text,image`，默认 `text`），映射到 provider 的 `input` 数组；写错时抛中文 `ConfigError` 并给出改法。新增可选 `LLM_VISION_BASE_URL / LLM_VISION_API_KEY / LLM_VISION_MODEL`：只设 `LLM_VISION_MODEL` 时复用主端点，三项齐全时优先视觉端点。`agent/model.ts` 据此注册第二个 provider；带图回合 `setModel` 切到视觉模型，文本回合切回主模型。
+  - 新增 `server/message-images.ts`：接受 data URL 或裸 base64，只收 PNG/JPEG/WebP（按文件头判断），单张解码后 ≤ 5MB、每轮 ≤ 4 张、总量 ≤ 16MB。用已装的 Sharp 摆正 EXIF 方向、把长边缩到 1568px、统一转 JPEG（质量 85）——视觉模型对超长边输入既贵又慢，Pi SDK 内置图片处理也在同一量级。消息接口单独放宽请求体到 24mb，其他接口仍是 256kb。
+  - `POST /api/sessions/:id/messages` 支持可选 `images`；带图但当前会话模型不支持 `image` 时直接 400，话术说明「在 .env 设置 LLM_INPUT=text,image 并换用支持视觉的模型」。无 `images` 时走原路径，历史与 SSE 行为不变。
+  - 前端输入框支持选图、粘贴、拖入，发送前显示缩略图与删除按钮；处理中禁用选图，发送失败把图片放回输入框。是否提示「模型不支持图片」由 `/api/config` 的 `imageInput` / `imageInputHint` 驱动，不在前端写死模型能力。
+- **验证** `npm run typecheck`、`npm test`（88/88）通过；新增 3 个图片用例（参数/体积/格式拒绝、2000×1000 转成 1568×784 JPEG、HTTP 400 与 ImageContent 透传、无图回归）和 4 个配置用例。`node --check public/app.js` 通过；未做真实视觉模型的联网截图验证。
+- **待办** 刷新后的历史只恢复文本，聊天里的图片缩略图不回放（`WebSession.history()` 仍只取文本）；如需要，可在 user 消息里保留图片引用。视觉模型的实际效果与 token 成本需要在拿到 Key 后用真实图片回归一次。
