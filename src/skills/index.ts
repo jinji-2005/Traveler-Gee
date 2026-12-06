@@ -1,4 +1,5 @@
 import { createRecordRequirementsTool } from "./itinerary/requirements.js";
+import { createFoodSearchTool } from "./dining/search.js";
 import { createHotelSearchTool, createHotelSelectTool } from "./hotel/tools.js";
 import { createInspectPlanTool } from "./itinerary/inspect.js";
 import type { PlanningRoutes } from "../planning/route.js";
@@ -43,8 +44,10 @@ export function createTravelTools(deps: AmapToolDeps): ToolDefinition[] {
     createStaticMapTool(deps),
     createRouteMapTool(deps),
   ];
+  const dining = [createFoodSearchTool(deps.amap)];
   return [
     ...destination,
+    ...dining,
     createHotelSearchTool(deps.amap, deps.tripStore),
     ...transportation,
     createTripPlanTool(deps.tripStore, deps.planning, deps.requirePlanApproval),

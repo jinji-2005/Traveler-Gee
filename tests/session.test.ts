@@ -11,6 +11,7 @@ const EXPECTED_TOOLS = [
   "amap_plan_route",
   "amap_poi_detail",
   "amap_regeocode",
+  "amap_search_food",
   "amap_search_nearby",
   "amap_search_poi",
   "amap_static_map",
