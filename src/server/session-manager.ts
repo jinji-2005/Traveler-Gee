@@ -10,7 +10,7 @@ import type { PlanProposal, TripPlan, TripPlanPatch } from "../trip/types.js";
 import type { PlanLegsResponse } from "../trip/routes.js";
 export type { LegSegment, PlanDayLegs, PlanLeg, PlanLegsResponse } from "../trip/routes.js";
 import { planDayWeather, type PlanDayWeather } from "../trip/weather.js";
-import { buildPlanArchive, type PlanArchive } from "./export-plan.js";
+import { buildPlanArchive, collectPlanPhotos, type PlanArchive } from "./export-plan.js";
 import { pickPlacePhotos } from "./place-photo.js";
 import { createAskUserTool, normalizeAskQuestions, type PendingAsk } from "../tools/ask-user.js";
 
@@ -394,8 +394,8 @@ export class WebSession {
   }
 
   /**
-   * 生成「行程图 + 行程单」压缩包。
-   * 复用 planLegs 的路线缓存，按 revision 缓存 zip，避免重复渲染底图。
+   * 生成可交互行程页（单文件 HTML）。
+   * 复用 planLegs 的路线缓存，按 revision 缓存导出结果，避免重复渲染底图。
    */
   async exportPlan(planId: string): Promise<PlanArchive> {
     const plan = this.travel.tripStore.get(planId);
@@ -408,8 +408,16 @@ export class WebSession {
     if (running) return running;
 
     const task = (async () => {
-      const legs = await this.travel.planning.routes(plan);
-      const archive = await buildPlanArchive({ plan, legs, amap: this.travel.amap });
+      const [legs, photos] = await Promise.all([
+        this.travel.planning.routes(plan),
+        collectPlanPhotos(this.travel.amap, plan),
+      ]);
+      const archive = await buildPlanArchive({
+        plan,
+        legs,
+        amap: this.travel.amap,
+        photos,
+      });
       this.exportCache.set(key, archive);
       this.pruneExportCache(planId, key);
       return archive;

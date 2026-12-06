@@ -1017,7 +1017,7 @@ async function adoptPlan(planId) {
   renderPlans();
 }
 
-/** 一键下载：当天路线图 PNG + 行程方案 Markdown/JSON 压缩包 */
+/** 一键下载：单文件、可离线打开的交互式行程页 */
 async function downloadPlan(planId) {
   if (!state.sessionId) return;
   const plan = state.plans.find((item) => item.id === planId);
@@ -1025,9 +1025,9 @@ async function downloadPlan(planId) {
   const label = button?.textContent;
   if (button) {
     button.disabled = true;
-    button.textContent = "打包中…";
+    button.textContent = "生成中…";
   }
-  showToast("正在生成行程图和行程单…", 4000);
+  showToast("正在生成可交互行程页…", 4000);
 
   try {
     const response = await fetch(`/api/sessions/${state.sessionId}/plans/${planId}/export`);
@@ -1038,7 +1038,7 @@ async function downloadPlan(planId) {
     const blob = await response.blob();
     const filename =
       parseFilename(response.headers.get("Content-Disposition")) ||
-      `奇迹行者-${plan?.title ?? "行程"}.zip`;
+      `奇迹行者-${plan?.title ?? "行程"}.html`;
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
@@ -1047,7 +1047,7 @@ async function downloadPlan(planId) {
     link.click();
     link.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1500);
-    showToast("压缩包已开始下载");
+    showToast("行程页已下载，双击打开可交互");
   } catch (error) {
     showToast(error.message || "下载失败", 5000);
   } finally {
@@ -1389,7 +1389,7 @@ function renderPlanHead(plan, view, editing, conflictCount) {
     const download = el("button", "plan-btn", "下载");
     download.type = "button";
     download.dataset.export = plan.id;
-    download.title = "下载行程图和行程单压缩包";
+    download.title = "下载可交互行程页（离线打开）";
 
     const edit = el("button", "plan-btn", "编辑");
     edit.type = "button";
