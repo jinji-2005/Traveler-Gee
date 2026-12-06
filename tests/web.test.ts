@@ -21,6 +21,7 @@ async function startTestServer(providers?: TravelProviders) {
       baseUrl: "http://127.0.0.1:9/v1",
       apiKey: "test-key",
       model: "test-model",
+      input: ["text"],
       contextWindow: 8_192,
       maxTokens: 1_024,
     },

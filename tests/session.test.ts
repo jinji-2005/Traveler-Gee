@@ -35,6 +35,7 @@ test("会话装配出完整的工具集", async () => {
       baseUrl: "http://127.0.0.1:9/v1",
       apiKey: "test-key",
       model: "test-model",
+      input: ["text"],
       contextWindow: 8_192,
       maxTokens: 1_024,
     },

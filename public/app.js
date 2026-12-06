@@ -2,6 +2,8 @@ import { describeConflict, detectDayConflicts, leaveMinutes, parseClock, shiftSt
 
 const DAY_COLORS = ["#b8482f", "#2f6f68", "#a9762a", "#6b5b95", "#5b6b7a", "#8a5a44", "#4a6fa5"];
 const STOP_KINDS = ["start", "sight", "food", "hotel", "transport", "other"];
+/** 与服务端 message-images 的限制保持一致，先在浏览器拦一道，省得传完才报错 */
+const IMAGE_LIMITS = { count: 4, bytes: 5 * 1024 * 1024, types: ["image/png", "image/jpeg", "image/webp"] };
 
 const els = {
   log: document.getElementById("chat-log"),
@@ -10,6 +12,9 @@ const els = {
   input: document.getElementById("input"),
   send: document.getElementById("send"),
   stop: document.getElementById("stop-turn"),
+  imageInput: document.getElementById("image-input"),
+  imagePick: document.getElementById("image-pick"),
+  imageStrip: document.getElementById("composer-images"),
   suggestions: document.getElementById("suggestions"),
   conn: document.getElementById("conn"),
   connText: document.getElementById("conn-text"),
@@ -91,6 +96,8 @@ const state = {
   weatherLoading: new Set(),
   /** 当前标题栏天气的完整数据，点开下拉时用 */
   headWeather: null,
+  /** 待发送图片的 data URL；发送成功才清空，失败时放回输入框 */
+  images: [],
 };
 
 const welcomeHTML = els.log.innerHTML;
@@ -551,9 +558,20 @@ function settleTurn(label = "思考过程") {
   turn.meta.hidden = parts.length === 0;
 }
 
-function appendUser(text) {
+function appendUser(text, images = []) {
   const wrap = el("div", "msg msg-user");
-  wrap.append(el("div", "bubble-user", text));
+  const bubble = el("div", "bubble-user", text);
+  if (images.length) {
+    const strip = el("div", "bubble-user-images");
+    images.forEach((src, index) => {
+      const img = document.createElement("img");
+      img.src = src;
+      img.alt = `用户上传的图片 ${index + 1}`;
+      strip.append(img);
+    });
+    bubble.append(strip);
+  }
+  wrap.append(bubble);
   els.log.append(wrap);
   scrollToBottom();
 }
@@ -730,6 +748,7 @@ function setBusy(busy, turnId = state.turnId) {
   state.turnId = busy ? turnId : null;
   els.send.hidden = busy;
   els.send.disabled = busy || !state.sessionId;
+  els.imagePick.disabled = busy;
   els.stop.hidden = !busy;
   els.stop.disabled = !state.turnId || state.stopping;
   renderProposal();
@@ -808,6 +827,23 @@ function bindEvents() {
   });
 
   els.input.addEventListener("input", autoGrow);
+
+  els.imagePick.addEventListener("click", () => els.imageInput.click());
+  els.imageInput.addEventListener("change", () => {
+    const files = Array.from(els.imageInput.files ?? []);
+    // 清空 value，连续选择同一张图也能再次触发 change
+    els.imageInput.value = "";
+    void addImageFiles(files);
+  });
+  els.input.addEventListener("paste", onPasteImages);
+  els.composer.addEventListener("dragover", onComposerDragOver);
+  els.composer.addEventListener("dragleave", onComposerDragLeave);
+  els.composer.addEventListener("drop", onComposerDrop);
+  els.imageStrip.addEventListener("click", (event) => {
+    const button = event.target.closest("[data-image-index]");
+    if (!button) return;
+    removeImage(Number(button.dataset.imageIndex));
+  });
 
   els.suggestions.addEventListener("click", (event) => {
     const button = event.target.closest("button[data-prompt]");
@@ -921,15 +957,18 @@ function bindEvents() {
 async function send(rawText) {
   const text = String(rawText ?? "").trim();
   if (!text || !state.sessionId || state.busy) return;
+  const images = state.images.slice();
 
   const sessionId = state.sessionId;
   // 等 SSE 建连（最多 1.5s），否则极快的第一条消息可能错过流式事件
   await Promise.race([state.ready, new Promise((resolve) => setTimeout(resolve, 1500))]);
   if (state.sessionId !== sessionId || state.busy) return;
 
-  appendUser(text);
+  appendUser(text, images);
   beginTurn();
   els.input.value = "";
+  state.images = [];
+  renderComposerImages();
   autoGrow();
   setBusy(true);
 
@@ -937,7 +976,7 @@ async function send(rawText) {
     const response = await fetch(`/api/sessions/${sessionId}/messages`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ text }),
+      body: JSON.stringify(images.length ? { text, images } : { text }),
     });
     if (!response.ok) {
       const body = await response.json().catch(() => null);
@@ -950,6 +989,11 @@ async function send(rawText) {
     setBusy(false);
     settleTurn("发送失败");
     appendNotice(error.message);
+    // 发送没成功，把图片放回输入框，用户改完可以直接重发
+    if (images.length) {
+      state.images = images;
+      renderComposerImages();
+    }
   }
 }
 
@@ -974,6 +1018,103 @@ async function stopTurn() {
   }
   state.stopping = false;
   setBusy(state.busy);
+}
+
+/* ---------------- 图片附件 ---------------- */
+
+/** 选图、粘贴、拖拽三条入口最后都汇到这里 */
+async function addImageFiles(files) {
+  if (!files.length) return;
+  // 模型能力由服务端下发，前端不猜模型名；首次选图就提示怎么改 .env
+  if (state.config && state.config.imageInput === false) {
+    showToast(state.config.imageInputHint || "当前模型不支持图片输入");
+    return;
+  }
+
+  const supported = files.filter((file) => IMAGE_LIMITS.types.includes(file.type));
+  if (supported.length < files.length) showToast("只支持 PNG、JPEG、WebP 图片");
+
+  const room = IMAGE_LIMITS.count - state.images.length;
+  if (room <= 0) {
+    showToast(`每轮最多 ${IMAGE_LIMITS.count} 张图片`);
+    return;
+  }
+  if (supported.length > room) showToast(`每轮最多 ${IMAGE_LIMITS.count} 张图片`);
+  const withinCount = supported.slice(0, room);
+  const usable = withinCount.filter((file) => file.size <= IMAGE_LIMITS.bytes);
+  if (usable.length < withinCount.length) {
+    showToast(`单张图片不能超过 ${IMAGE_LIMITS.bytes / 1024 / 1024}MB`);
+  }
+  if (!usable.length) return;
+
+  try {
+    const dataUrls = await Promise.all(usable.map(readFileAsDataUrl));
+    state.images.push(...dataUrls);
+    renderComposerImages();
+  } catch (error) {
+    showToast(error.message || "读取图片失败");
+  }
+}
+
+function readFileAsDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result ?? ""));
+    reader.onerror = () => reject(new Error(`读取图片失败：${file.name}`));
+    reader.readAsDataURL(file);
+  });
+}
+
+function renderComposerImages() {
+  els.imageStrip.innerHTML = "";
+  els.imageStrip.hidden = state.images.length === 0;
+  state.images.forEach((src, index) => {
+    const item = el("div", "composer-image");
+    const img = document.createElement("img");
+    img.src = src;
+    img.alt = `待发送图片 ${index + 1}`;
+    const remove = el("button", "composer-image-remove", "×");
+    remove.type = "button";
+    remove.dataset.imageIndex = String(index);
+    remove.setAttribute("aria-label", `删除第 ${index + 1} 张图片`);
+    item.append(img, remove);
+    els.imageStrip.append(item);
+  });
+}
+
+function removeImage(index) {
+  if (!Number.isInteger(index) || index < 0) return;
+  state.images.splice(index, 1);
+  renderComposerImages();
+}
+
+function onPasteImages(event) {
+  const files = Array.from(event.clipboardData?.files ?? []).filter((file) =>
+    file.type.startsWith("image/"),
+  );
+  if (!files.length) return;
+  event.preventDefault();
+  void addImageFiles(files);
+}
+
+function onComposerDragOver(event) {
+  const hasFiles = Array.from(event.dataTransfer?.items ?? []).some((item) => item.kind === "file");
+  if (!hasFiles) return;
+  event.preventDefault();
+  els.composer.classList.add("is-dragover");
+}
+
+function onComposerDragLeave(event) {
+  if (event.relatedTarget && els.composer.contains(event.relatedTarget)) return;
+  els.composer.classList.remove("is-dragover");
+}
+
+function onComposerDrop(event) {
+  const files = Array.from(event.dataTransfer?.files ?? []);
+  if (!files.length) return;
+  event.preventDefault();
+  els.composer.classList.remove("is-dragover");
+  void addImageFiles(files);
 }
 
 /* ---------------- 方案渲染 ---------------- */
@@ -3592,6 +3733,8 @@ function resetUi() {
   setBusy(false);
   els.log.innerHTML = welcomeHTML;
   els.input.value = "";
+  state.images = [];
+  renderComposerImages();
   autoGrow();
   renderPlans();
   showMapPlaceholder();

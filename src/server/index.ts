@@ -10,8 +10,15 @@ import { loadAppConfig, type AppConfig } from "../config.js";
 import { parseLngLat } from "../amap/normalize.js";
 import { BusyError, SessionManager } from "./session-manager.js";
 import { parsePlanPatch } from "./plan-patch.js";
+import { imageSupportError, normalizeImages, readImagePayloads } from "./message-images.js";
+import type { ImageContent } from "@earendil-works/pi-ai/compat";
 
 const MAX_MESSAGE_LENGTH = 4_000;
+/**
+ * 消息接口要携带 base64 图片，所以单独放宽请求体上限。
+ * 4 张 × 5MB 解码后约 26.7MB base64；总量另有 16MB 上限，24mb 足够留出 JSON 结构开销。
+ */
+const MESSAGE_BODY_LIMIT = "24mb";
 const WEATHER_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 
 /** Express 5 的路由参数在 strict 模式下是 string | string[] | undefined */
@@ -35,6 +42,8 @@ export function createWebApp(options: { config: AppConfig; providers?: TravelPro
   const app = express();
 
   app.disable("x-powered-by");
+  // 只有消息接口需要接收图片；先挂载更宽松的解析器，其他接口仍限制 256kb。
+  app.use("/api/sessions/:id/messages", express.json({ limit: MESSAGE_BODY_LIMIT }));
   app.use(express.json({ limit: "256kb" }));
 
   app.get("/api/health", (_req: Request, res: Response) => {
@@ -44,11 +53,19 @@ export function createWebApp(options: { config: AppConfig; providers?: TravelPro
   // 浏览器地图所需的 JS API Key 必须下发（这是前端 SDK 的固有用法）；
   // Web 服务 Key 与模型 Key 只留在服务端。
   app.get("/api/config", (_req: Request, res: Response) => {
+    const modelName = config.llm?.model ?? "pi-default";
+    // 前端只知道「服务端声明能不能收图」，具体判断仍由消息接口按会话模型再做一次。
+    // 未配置 LLM 时沿用 Pi 登录模型，能力未知，下发 null 让前端不要拦选图。
+    const imageInput = config.llm
+      ? config.llm.input.includes("image") || Boolean(config.llm.vision)
+      : null;
     res.json({
       hasMap: Boolean(config.web.amapJsKey),
       amapJsKey: config.web.amapJsKey ?? null,
       amapJsSecurityCode: config.web.amapJsSecurityCode ?? null,
-      model: config.llm?.model ?? "pi-default",
+      model: modelName,
+      imageInput,
+      imageInputHint: imageSupportError(modelName),
       dataPrefix: "/data",
     });
   });
@@ -128,7 +145,7 @@ export function createWebApp(options: { config: AppConfig; providers?: TravelPro
     session.attach(res);
   });
 
-  app.post("/api/sessions/:id/messages", (req: Request, res: Response) => {
+  app.post("/api/sessions/:id/messages", async (req: Request, res: Response) => {
     const sessionId = routeParam(req, "id");
     const session = sessionId ? manager.get(sessionId) : undefined;
     if (!session) {
@@ -144,13 +161,38 @@ export function createWebApp(options: { config: AppConfig; providers?: TravelPro
       res.status(400).json({ error: `消息最长 ${MAX_MESSAGE_LENGTH} 字` });
       return;
     }
+
+    // 先做便宜的体积/格式校验，再判断忙闲，最后才解码图片。
+    let payloads: string[];
+    try {
+      payloads = readImagePayloads(req.body?.images);
+    } catch (error) {
+      res.status(400).json({ error: error instanceof Error ? error.message : "图片参数不合法" });
+      return;
+    }
     if (session.busy) {
       res.status(409).json({ error: "上一条消息还在处理中，请稍候" });
       return;
     }
+    // 明确降级：模型不接收图片时绝不把图片塞给模型，以免静默丢失或运行时才报错。
+    if (payloads.length > 0 && !session.travel.supportsImages) {
+      res.status(400).json({ error: imageSupportError(session.travel.imageModelName) });
+      return;
+    }
+
+    let images: ImageContent[] | undefined;
+    if (payloads.length > 0) {
+      try {
+        images = await normalizeImages(payloads);
+      } catch (error) {
+        res.status(400).json({ error: error instanceof Error ? error.message : "图片处理失败" });
+        return;
+      }
+    }
+
     const turnId = randomUUID();
     res.status(202).json({ accepted: true, turnId });
-    void session.prompt(text, turnId);
+    void session.prompt(text, turnId, images);
   });
 
   app.post("/api/sessions/:id/messages/abort", (req, res) => {
@@ -437,6 +479,11 @@ export function createWebApp(options: { config: AppConfig; providers?: TravelPro
   app.use((error: unknown, _req: Request, res: Response, _next: NextFunction) => {
     if (error instanceof BusyError) {
       res.status(429).json({ error: error.message });
+      return;
+    }
+    // body-parser 在进入路由前就会拒绝超大请求体，这里翻译成中文提示而不是 500
+    if (error instanceof Error && "status" in error && error.status === 413) {
+      res.status(400).json({ error: "请求体过大：消息里的图片总量不能超过 16MB，请压缩后再发送" });
       return;
     }
     if (error instanceof SyntaxError && "status" in error && error.status === 400) {

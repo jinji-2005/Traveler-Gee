@@ -2,6 +2,7 @@ import { createTravelProviders } from "../providers/index.js";
 import { randomUUID } from "node:crypto";
 import type { Response } from "express";
 import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent";
+import type { ImageContent } from "@earendil-works/pi-ai/compat";
 import { createTravelSession, type TravelSession } from "../agent/session.js";
 import { WEB_SURFACE_PROMPT } from "../agent/system-prompt.js";
 import type { AppConfig } from "../config.js";
@@ -188,7 +189,7 @@ export class WebSession {
   }
 
   /** 运行一轮对话，取消后仍等工具退出才释放会话。 */
-  async prompt(text: string, turnId: string): Promise<void> {
+  async prompt(text: string, turnId: string, images?: ImageContent[]): Promise<void> {
     if (this.busy) throw new BusyError();
     const controller = new AbortController();
     this.turn = { id: turnId, controller };
@@ -201,7 +202,7 @@ export class WebSession {
     }
     this.broadcast({ type: "status", busy: true, turnId });
     try {
-      const result = await this.travel.prompt(text, controller.signal);
+      const result = await this.travel.prompt(text, controller.signal, images);
       if (!controller.signal.aborted) {
         if (result.refused) this.recordRefusal(text, result.refused);
         this.broadcast({ type: "done" });
