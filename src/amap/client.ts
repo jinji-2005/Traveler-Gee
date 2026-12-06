@@ -4,17 +4,21 @@ import {
   asObject,
   asText,
   normalizeGeocodes,
+  normalizeInputTips,
   normalizePathRoute,
   normalizePois,
   normalizeRegeocode,
   normalizeTransit,
   normalizeWeather,
+  poiToPlace,
 } from "./normalize.js";
+import { distanceMeters } from "../utils/geo.js";
 import {
   formatLngLat,
   type AddressComponent,
   type GeocodeResult,
   type LngLat,
+  type PlaceCandidate,
   type PoiSummary,
   type RouteMode,
   type RoutePlan,
@@ -65,6 +69,16 @@ export interface SearchAroundParams {
   location: LngLat;
   keywords?: string;
   types?: string;
+  radiusMeters?: number;
+  limit?: number;
+}
+
+export interface SearchPlaceParams {
+  keywords: string;
+  city?: string;
+  /** 参考点：输入提示按它加权，结果附带直线距离，用于前端「离我多远」 */
+  location?: LngLat;
+  /** 只保留参考点该半径内的候选（米） */
   radiusMeters?: number;
   limit?: number;
 }
@@ -248,6 +262,30 @@ export class AmapClient {
     return normalizePois(payload)[0];
   }
 
+  /**
+   * 地点联想检索：输入提示优先，适合「边打字边出候选」；
+   * 输入提示对生僻全名可能返回空，再用关键词搜索兜底一次。
+   * 传了参考点就按直线距离排序并附 distanceMeters，坐标仍是 GCJ-02。
+   */
+  async searchPlace(params: SearchPlaceParams): Promise<PlaceCandidate[]> {
+    const limit = clamp(params.limit ?? 8, 1, 25);
+    const payload = await this.getJson("/v3/assistant/inputtips", {
+      keywords: params.keywords,
+      city: params.city,
+      citylimit: params.city ? "true" : undefined,
+      // 只要 POI：公交线路、行政区提示没有可用的坐标
+      datatype: "poi",
+      location: params.location ? formatLngLat(params.location) : undefined,
+    });
+
+    let places = normalizeInputTips(payload);
+    if (places.length === 0) {
+      const pois = await this.searchText({ keywords: params.keywords, city: params.city, limit });
+      places = pois.map(poiToPlace);
+    }
+    return rankPlaces(places, params.location, params.radiusMeters, limit);
+  }
+
   // ---------- 路径规划 ----------
 
   async planRoute(params: PlanRouteParams): Promise<RoutePlan | undefined> {
@@ -381,6 +419,24 @@ export class AmapClient {
     }
     return buffer;
   }
+}
+
+/** 有参考点时按直线距离排序、按半径过滤，并写回 distanceMeters */
+function rankPlaces(
+  places: PlaceCandidate[],
+  location: LngLat | undefined,
+  radiusMeters: number | undefined,
+  limit: number,
+): PlaceCandidate[] {
+  if (!location) return places.slice(0, limit);
+  return places
+    .map((place) => ({
+      ...place,
+      distanceMeters: Math.round(distanceMeters(location, place.location)),
+    }))
+    .filter((place) => radiusMeters === undefined || (place.distanceMeters ?? 0) <= radiusMeters)
+    .sort((a, b) => (a.distanceMeters ?? 0) - (b.distanceMeters ?? 0))
+    .slice(0, limit);
 }
 
 function formatMarker(marker: StaticMapMarker, index: number): string {

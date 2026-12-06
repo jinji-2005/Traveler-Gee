@@ -1,4 +1,5 @@
 import { describeConflict, detectDayConflicts, leaveMinutes, parseClock, shiftStopsFrom } from "./schedule.js";
+import { closePlacePicker, openPlacePicker, requestCurrentPlace } from "./place-picker.js";
 
 const DAY_COLORS = ["#b8482f", "#2f6f68", "#a9762a", "#6b5b95", "#5b6b7a", "#8a5a44", "#4a6fa5"];
 const STOP_KINDS = ["start", "sight", "food", "hotel", "transport", "other"];
@@ -12,9 +13,12 @@ const els = {
   input: document.getElementById("input"),
   send: document.getElementById("send"),
   stop: document.getElementById("stop-turn"),
-  imageInput: document.getElementById("image-input"),
+imageInput: document.getElementById("image-input"),
   imagePick: document.getElementById("image-pick"),
   imageStrip: document.getElementById("composer-images"),
+  placeAdd: document.getElementById("place-add"),
+  locateMe: document.getElementById("locate-me"),
+  composerPlaces: document.getElementById("composer-places"),
   suggestions: document.getElementById("suggestions"),
   conn: document.getElementById("conn"),
   connText: document.getElementById("conn-text"),
@@ -74,6 +78,11 @@ const state = {
   saveTimer: null,
   ignorePlanRenderUntil: 0,
   lastCity: localStorage.getItem("travel.lastCity") || "",
+  /** 消息里待附带的地点（「+」或「我的位置」选中） */
+  pendingPlaces: [],
+  /** 最近一次定位坐标，只用于给搜索候选算距离 */
+  lastFix: null,
+  locating: false,
   selectedStopId: null,
   markerEls: new Map(),
   mapObserver: null,
@@ -558,7 +567,7 @@ function settleTurn(label = "思考过程") {
   turn.meta.hidden = parts.length === 0;
 }
 
-function appendUser(text, images = []) {
+function appendUser(text, images = [], places = []) {
   const wrap = el("div", "msg msg-user");
   const bubble = el("div", "bubble-user", text);
   if (images.length) {
@@ -570,6 +579,11 @@ function appendUser(text, images = []) {
       strip.append(img);
     });
     bubble.append(strip);
+  }
+  if (places.length > 0) {
+    const list = el("div", "bubble-places");
+    for (const place of places) list.append(el("span", "bubble-place", place.name));
+    bubble.append(list);
   }
   wrap.append(bubble);
   els.log.append(wrap);
@@ -828,7 +842,7 @@ function bindEvents() {
 
   els.input.addEventListener("input", autoGrow);
 
-  els.imagePick.addEventListener("click", () => els.imageInput.click());
+els.imagePick.addEventListener("click", () => els.imageInput.click());
   els.imageInput.addEventListener("change", () => {
     const files = Array.from(els.imageInput.files ?? []);
     // 清空 value，连续选择同一张图也能再次触发 change
@@ -844,6 +858,8 @@ function bindEvents() {
     if (!button) return;
     removeImage(Number(button.dataset.imageIndex));
   });
+  els.placeAdd?.addEventListener("click", openComposerPlacePicker);
+  els.locateMe?.addEventListener("click", () => void locateMe());
 
   els.suggestions.addEventListener("click", (event) => {
     const button = event.target.closest("button[data-prompt]");
@@ -956,15 +972,23 @@ function bindEvents() {
 
 async function send(rawText) {
   const text = String(rawText ?? "").trim();
-  if (!text || !state.sessionId || state.busy) return;
+  const places = state.pendingPlaces.map((place) => ({
+    name: place.name,
+    address: place.address || undefined,
+    location: { lng: place.location.lng, lat: place.location.lat },
+    adcode: place.adcode,
+    poiId: place.poiId,
+  }));
   const images = state.images.slice();
+  // 允许只发一个选中的地点：用户点「+」挑完地方，不写字也能直接问
+  if ((!text && places.length === 0) || !state.sessionId || state.busy) return;
 
   const sessionId = state.sessionId;
   // 等 SSE 建连（最多 1.5s），否则极快的第一条消息可能错过流式事件
   await Promise.race([state.ready, new Promise((resolve) => setTimeout(resolve, 1500))]);
   if (state.sessionId !== sessionId || state.busy) return;
 
-  appendUser(text, images);
+appendUser(text || `已选地点：${places.map((place) => place.name).join("、")}`, images, places);
   beginTurn();
   els.input.value = "";
   state.images = [];
@@ -976,13 +1000,20 @@ async function send(rawText) {
     const response = await fetch(`/api/sessions/${sessionId}/messages`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(images.length ? { text, images } : { text }),
+body: JSON.stringify({
+        text,
+        ...(images.length ? { images } : {}),
+        ...(places.length ? { places } : {}),
+      }),
     });
     if (!response.ok) {
       const body = await response.json().catch(() => null);
       throw new Error(body?.error || `发送失败（${response.status}）`);
     }
     const { turnId } = await response.json();
+    // 服务端已收下才清空，发送失败时保留选中的地点
+    state.pendingPlaces = [];
+    renderPendingPlaces();
     if (state.sessionId === sessionId && state.busy && !state.turnId) setBusy(true, turnId);
   } catch (error) {
     if (state.sessionId !== sessionId) return;
@@ -994,6 +1025,93 @@ async function send(rawText) {
       state.images = images;
       renderComposerImages();
     }
+  }
+}
+
+/* ---------------- 地点选择 ---------------- */
+
+function composerPlaceAnchor() {
+  if (state.lastFix) return state.lastFix;
+  // 还没定位时用当前方案的第一站当参考点，候选列表才有距离可看
+  const plan = getActivePlan();
+  const stop = plan?.days.flatMap((day) => day.stops)[0];
+  return stop?.location ?? null;
+}
+
+function openComposerPlacePicker() {
+  openPlacePicker({
+    anchor: els.placeAdd,
+    city: state.lastCity,
+    location: composerPlaceAnchor(),
+    title: "添加地点到消息",
+    onPick: (place) => addPendingPlace(place),
+    onLocate: () => void locateMe(),
+  });
+}
+
+function addPendingPlace(place) {
+  if (!place?.location || !place.name) return;
+  if (place.poiId && state.pendingPlaces.some((item) => item.poiId === place.poiId)) {
+    showToast("这个地点已经在消息里了", 2200);
+    return;
+  }
+  if (state.pendingPlaces.length >= 5) {
+    showToast("一条消息最多附带 5 个地点", 2600);
+    return;
+  }
+  state.pendingPlaces.push({
+    name: place.name,
+    address: place.address || "",
+    location: { lng: place.location.lng, lat: place.location.lat },
+    adcode: place.adcode,
+    poiId: place.poiId,
+  });
+  renderPendingPlaces();
+}
+
+function renderPendingPlaces() {
+  const host = els.composerPlaces;
+  if (!host) return;
+  host.innerHTML = "";
+  host.hidden = state.pendingPlaces.length === 0;
+  if (state.pendingPlaces.length === 0) {
+    return;
+  }
+  host.append(el("span", "composer-places-label", "将附带地点："));
+  state.pendingPlaces.forEach((place) => {
+    const chip = el("span", "composer-place");
+    chip.append(el("strong", null, place.name));
+    if (place.address) chip.title = place.address;
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "composer-place-remove";
+    remove.setAttribute("aria-label", `移除 ${place.name}`);
+    remove.textContent = "×";
+    remove.addEventListener("click", () => {
+      state.pendingPlaces = state.pendingPlaces.filter((item) => item !== place);
+      renderPendingPlaces();
+    });
+    chip.append(remove);
+    host.append(chip);
+  });
+}
+
+async function locateMe() {
+  if (state.locating) return;
+  state.locating = true;
+  els.locateMe?.classList.add("is-locating");
+  try {
+    const place = await requestCurrentPlace();
+    state.lastFix = place.location;
+    addPendingPlace(place);
+    showToast(place.address ? `已定位：${place.address}` : "已获取当前位置", 3600);
+  } catch (error) {
+    // 失败一定给手动入口：打开同一个搜索面板，不要只弹一句「定位失败」
+    showToast(`${error?.message || "定位失败"}。已打开搜索，可手动选择地点`, 5200);
+    openComposerPlacePicker();
+  } finally {
+    state.locating = false;
+    els.locateMe?.classList.remove("is-locating");
   }
 }
 
@@ -1188,7 +1306,7 @@ async function downloadPlan(planId) {
     link.click();
     link.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1500);
-    showToast("行程页已下载，双击打开可交互");
+    showToast("压缩包已开始下载");
   } catch (error) {
     showToast(error.message || "下载失败", 5000);
   } finally {
@@ -1530,7 +1648,7 @@ function renderPlanHead(plan, view, editing, conflictCount) {
     const download = el("button", "plan-btn", "下载");
     download.type = "button";
     download.dataset.export = plan.id;
-    download.title = "下载可交互行程页（离线打开）";
+    download.title = "下载行程图和行程单压缩包";
 
     const edit = el("button", "plan-btn", "编辑");
     edit.type = "button";
@@ -1731,6 +1849,22 @@ function renderStopEditor(view, day, stop, index, dayIndex, conflict) {
 
   main.append(time, name);
 
+  const address = document.createElement("input");
+  address.type = "text";
+  address.className = "edit-address";
+  address.maxLength = 120;
+  address.placeholder = "地址（可用搜索替换）";
+  address.value = stop.address ?? "";
+  address.setAttribute("aria-label", "地点地址");
+  address.addEventListener("input", () => {
+    stop.address = address.value.trim() || undefined;
+  });
+  const addressRow = el("div", "stop-row-address");
+  const pickAddress = miniBtn("⌕", "搜索并替换地址", false, () =>
+    openStopPlacePicker(stop, pickAddress),
+  );
+  addressRow.append(address, pickAddress);
+
   const sub = el("div", "stop-row-sub");
   const note = document.createElement("input");
   note.type = "text";
@@ -1750,7 +1884,7 @@ function renderStopEditor(view, day, stop, index, dayIndex, conflict) {
   );
   sub.append(note, renderIncludeCheck(stop), actions);
 
-  item.append(main, sub);
+  item.append(main, addressRow, sub);
   if (conflict) {
     item.append(renderConflictTip(conflict, () => shiftDraftConflict(view, dayIndex, conflict)));
   }
@@ -1967,6 +2101,23 @@ function addStop(day, place) {
   showToast(`已添加「${place.name}」，记得核对时间`, 2500);
 }
 
+/** 编辑态替换地址：与消息框复用同一个搜索面板，选中后同步名称与坐标 */
+function openStopPlacePicker(stop, anchor) {
+  openPlacePicker({
+    anchor,
+    city: state.lastCity,
+    location: stop.location,
+    title: `替换「${stop.name}」`,
+    onPick: (place) => {
+      stop.name = place.name;
+      stop.address = place.address || undefined;
+      stop.location = { lng: place.location.lng, lat: place.location.lat };
+      renderPlans();
+      showToast("已替换地点与坐标，点「保存方案」后生效", 3200);
+    },
+  });
+}
+
 function addMinutes(hhmm, minutes) {
   const [hours, mins] = String(hhmm).split(":").map(Number);
   const total = ((hours || 0) * 60 + (mins || 0) + minutes) % (24 * 60);
@@ -1999,6 +2150,12 @@ async function saveDraft(plan) {
       body: JSON.stringify({ ...payloadOf(draft), revision: draft.revision }),
     });
     const data = await response.json().catch(() => ({}));
+    // 版本冲突单独提示：别让用户以为只是保存失败，要重新打开方案再改
+    if (response.status === 409) {
+      setSaveBadge(plan.id, "error");
+      showToast(data.error || "方案已在别处更新（版本冲突），请取消编辑后重新打开再改", 6000);
+      return;
+    }
     if (!response.ok) throw new Error(data.error || "保存失败");
     state.editingPlanId = null;
     state.draftPlan = null;
@@ -2025,6 +2182,7 @@ function payloadOf(plan) {
         time: stop.time,
         name: stop.name,
         location: `${stop.location.lng},${stop.location.lat}`,
+        address: stop.address || undefined,
         kind: stop.kind,
         stayMinutes: stop.stayMinutes,
         locked: stop.locked,
@@ -3712,6 +3870,10 @@ function setupSvgPanZoom(svg) {
 /* ---------------- 杂项 ---------------- */
 
 function resetUi() {
+  closePlacePicker();
+  state.pendingPlaces = [];
+  state.lastFix = null;
+  renderPendingPlaces();
   if (state.eventSource) {
     state.eventSource.close();
     state.eventSource = null;

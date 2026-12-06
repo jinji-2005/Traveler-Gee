@@ -30,6 +30,7 @@ const WEATHER_TTL_MS = 30 * 60_000;
 const TOOL_LABELS: Record<string, string> = {
   amap_geocode: "解析地点",
   amap_regeocode: "反查地址",
+  amap_search_place: "联想地点",
   amap_search_poi: "搜索地点",
   amap_search_nearby: "搜索周边",
   amap_poi_detail: "地点详情",
@@ -541,7 +542,8 @@ export class SessionManager {
 
   constructor(
     private readonly config: AppConfig,
-    private readonly providers = createTravelProviders(config),
+    /** 会话共用同一份数据源，REST 地点端点也直接复用它，限流队列才不会被绕过 */
+    readonly providers = createTravelProviders(config),
   ) {
     this.sweeper = setInterval(() => this.sweepIdle(), SWEEP_INTERVAL_MS);
     this.sweeper.unref();

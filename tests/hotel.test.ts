@@ -18,6 +18,7 @@ test("酒店候选使用真实样本时长排序，缺失价格与预订状态�
     async poiDetail() { return undefined; },
     async searchText() { return [byPoi("甲酒店", 121.45), byPoi("乙酒店", 121.46)]; },
     async searchAround() { return []; },
+    async searchPlace() { return []; },
     async planRoute({ origin, mode }) { return {
       mode, distanceMeters: 2000, durationSeconds: origin.lng === 121.45 ? 600 : 1800, polyline: "",
     }; },

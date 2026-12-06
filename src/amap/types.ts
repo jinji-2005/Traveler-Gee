@@ -55,6 +55,27 @@ export interface PoiSummary {
   tag?: string;
 }
 
+/**
+ * 地点候选：输入提示与关键词搜索共用的裁剪结果。
+ * 前端搜索面板、amap_search_place 工具和消息附件都只认这一种形状，
+ * 避免把 POI 明细（照片、评分等）散落到不需要的层。
+ */
+export interface PlaceCandidate {
+  name: string;
+  /** 高德没给地址时用行政区补，仍可能为空字符串 */
+  address: string;
+  location: LngLat;
+  adcode?: string;
+  /** 高德 POI ID，选中后可直接查详情 */
+  poiId?: string;
+  /** POI 类型文本，如「风景名胜;公园」；输入提示只有 typecode 时退回数字码 */
+  category?: string;
+  city?: string;
+  citycode?: string;
+  /** 传入参考点后计算出的直线距离（米） */
+  distanceMeters?: number;
+}
+
 export interface RouteStep {
   instruction: string;
   distanceMeters: number;

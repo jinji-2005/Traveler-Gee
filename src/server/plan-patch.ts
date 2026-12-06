@@ -156,11 +156,12 @@ function parseDays(value: unknown): NonNullable<TripPlanPatch["days"]> {
       }
 
       const note = optionalString(stop["note"], `${prefix}.note`, 160);
+      const address = optionalString(stop["address"], `${prefix}.address`, 120);
       const id = optionalString(stop["id"], `${prefix}.id`, 80);
 
       const locked = stop["locked"];
       if (locked !== undefined && typeof locked !== "boolean") fail(`${prefix}.locked 必须是布尔值`);
-      return { id, time, name, location, kind, stayMinutes, arriveBy, note, locked };
+      return { id, time, name, location, address, kind, stayMinutes, arriveBy, note, locked };
     });
 
     return { label, date, stops };

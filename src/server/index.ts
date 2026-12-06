@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { TravelProviders } from "../providers/types.js";
 import { registerHotelRoutes } from "./hotels.js";
+import { registerPlaceRoutes } from "./place-routes.js";
 import { WorkspaceConflictError } from "../trip/store.js";
 import { parseWorkspacePatch } from "./workspace-patch.js";
 import express, { type Express, type NextFunction, type Request, type Response } from "express";
@@ -12,6 +13,7 @@ import { BusyError, SessionManager } from "./session-manager.js";
 import { parsePlanPatch } from "./plan-patch.js";
 import { imageSupportError, normalizeImages, readImagePayloads } from "./message-images.js";
 import type { ImageContent } from "@earendil-works/pi-ai/compat";
+import { composeMessageText, parseMessagePlaces, type MessagePlace } from "./place-message.js";
 
 const MAX_MESSAGE_LENGTH = 4_000;
 /**
@@ -153,7 +155,15 @@ export function createWebApp(options: { config: AppConfig; providers?: TravelPro
       return;
     }
     const text = typeof req.body?.text === "string" ? req.body.text.trim() : "";
-    if (!text) {
+    let places: MessagePlace[];
+    try {
+      places = parseMessagePlaces(req.body?.places);
+    } catch (error) {
+      res.status(400).json({ error: error instanceof Error ? error.message : "附带地点不合法" });
+      return;
+    }
+    // 允许只发一个选中地点（用户点「+」选了地方就直接发送）
+    if (!text && places.length === 0) {
       res.status(400).json({ error: "消息不能为空" });
       return;
     }
@@ -192,7 +202,7 @@ export function createWebApp(options: { config: AppConfig; providers?: TravelPro
 
     const turnId = randomUUID();
     res.status(202).json({ accepted: true, turnId });
-    void session.prompt(text, turnId, images);
+void session.prompt(composeMessageText(text, places), turnId, images);
   });
 
   app.post("/api/sessions/:id/messages/abort", (req, res) => {
@@ -460,6 +470,7 @@ export function createWebApp(options: { config: AppConfig; providers?: TravelPro
   });
 
   registerHotelRoutes(app, manager);
+  registerPlaceRoutes(app, manager);
 
   app.use("/api", (_req: Request, res: Response) => {
     res.status(404).json({ error: "接口不存在" });

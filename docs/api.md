@@ -12,7 +12,7 @@
 | POST `/api/sessions` | 无 | 201 `{sessionId,plans,selectedPlanId}` |
 | GET `/api/sessions/:id` | 无 | `{sessionId,busy,plans,selectedPlanId,history}`，历史项为 `{role,text}` |
 | DELETE `/api/sessions/:id` | 无 | `{ok:true}`，结束会话并关闭 SSE 连接 |
-| POST `/api/sessions/:id/messages` | `{text,images?}`，去掉首尾空白后 1–4000 字符；`images` 为 data URL 或裸 base64 数组 | 202 `{accepted:true,turnId}`，订阅 SSE 获取回复 |
+| POST `/api/sessions/:id/messages` | `{text?,images?,places?}`；`text` 去掉首尾空白后 ≤4000 字符；`images` 为 data URL 或裸 base64 数组；`places` 为 `[{name,address?,location,adcode?,poiId?}]`，最多 5 个；三者至少一个非空 | 202 `{accepted:true,turnId}`，订阅 SSE 获取回复。带地点时服务端把「用户选定地点：名称/地址/坐标（GCJ-02）」拼到消息后 |
 | POST `/api/sessions/:id/messages/abort` | `{turnId}` | 当前回合返回 202 `{accepted:true}`；已结束或其他回合返回 200 `{accepted:false}` |
 | GET `/api/sessions/:id/events` | 无 | `text/event-stream` |
 | GET `/api/sessions/:id/places` | `q` 必填，最多 50 字符；`city` 可选 | `{items:[{name,address,location:{lng,lat}}]}`，最多 6 项 |
@@ -20,6 +20,17 @@
 
 - `images` 每轮最多 4 张，单张解码后 ≤ 5MB，总量 ≤ 16MB；只接受 PNG、JPEG、WebP（按文件头判断）。服务端统一把长边缩到 1568px 并转成 JPEG 后交给模型。
 - 当前模型未声明图片输入（`LLM_INPUT` 不含 `image`）时，带图请求返回 400 并说明怎么改 `.env`；不会把图片静默丢弃。`/api/config` 的 `imageInput` 给前端做同样的提示，沿用 Pi 登录模型、能力未知时为 `null`；`imageInputHint` 是可直接展示的中文文案。
+## 地点搜索与定位
+
+这两条不挂在会话下：同一份 `AmapClient` 的限流队列，没有 `AMAP_JS_KEY` 时浏览器也能用。
+
+| 方法与路径 | 请求 | 成功响应 |
+| --- | --- | --- |
+| GET `/api/places/suggest` | `q` 必填 ≤50 字符；`city` ≤30；`location` 为 `"经度,纬度"`；`radius` 100–50000 且需配合 `location`；`limit` 1–15，默认 8 | `{items:[{name,address,location,adcode?,poiId?,category?,distanceMeters?}]}` |
+| GET `/api/places/current` | `lng`、`lat` 必填；`coord` 为 `gcj02`（默认）或 `wgs84` | `{location,address}`，`location` 已统一为 GCJ-02；坐标附近无地址返回 404 |
+
+- `coord=wgs84` 供 `navigator.geolocation` 使用，服务端转换成 GCJ-02 后才查逆地理，响应里的 `location` 也是 GCJ-02。
+- 高德协议错误返回 502 `{error,infocode}`，参数错误返回 400。
 
 ## 工作区和行程
 
@@ -37,7 +48,7 @@
 - `TravelWorkspace` 包含 `revision, requirements, plans, activePlanId, planProposal, savedPlaces, hotelCandidates, selectedHotel`。无选中方案或酒店时，对应字段为 `null`。
 - `requirements` 接收 `destination,startDate,endDate,days,budgetYuan,travelers,interests,transportPreference,hotelPreference,mustVisit,notes`。日期为有效的 `YYYY-MM-DD`；需求按字段合并，收藏 `[{id,name,location:{lng,lat}}]` 整体替换，最多 30 项。
 - `TripPlan` 包含 `id,title,summary?,budgetYuan?,days,revision,createdAt,updatedAt,city?,citycode?,transportMode?,routes?,hotel?`。每日数据为 `{label,date?,stops}`。
-- 行程 PATCH 可带方案 `revision`。`summary` 和 `budgetYuan` 可传 `null` 清空。提交 `days` 时替换整个数组，1–7 天、每天 1–15 个地点。地点为 `{id?,time,name,location,kind?,stayMinutes?,arriveBy?,note?,locked?}`，时间形如 `HH:mm`。坐标接受对象和旧客户端的 `"经度,纬度"`。更新已有固定活动需保留原 ID、日期、地点、时长和时间。
+- 行程 PATCH 可带方案 `revision`。`summary` 和 `budgetYuan` 可传 `null` 清空。提交 `days` 时替换整个数组，1–7 天、每天 1–15 个地点。地点为 `{id?,time,name,location,address?,kind?,stayMinutes?,arriveBy?,note?,locked?}`，时间形如 `HH:mm`。坐标接受对象和旧客户端的 `"经度,纬度"`。`address` 最长 120 字符，用于展示和地点替换。更新已有固定活动需保留原 ID、日期、地点、时长和时间。
 
 ## 路线与地图
 

@@ -56,6 +56,9 @@ export function createTripPlanTool(store: TripPlanStore, planning?: PlanningRout
               time: Type.String({ description: "建议到达时间，HH:mm" }),
               name: Type.String({ maxLength: 60, description: "地点名称，用高德返回的名称" }),
               location: Type.String({ description: "坐标「经度,纬度」，GCJ-02" }),
+              address: Type.Optional(
+                Type.String({ maxLength: 120, description: "高德返回的地址，网页展示用；换地点时同步更新" }),
+              ),
               kind: Type.Optional(
                 Type.Union(
                   STOP_KINDS.map((kind) => Type.Literal(kind)),
@@ -169,6 +172,7 @@ type TripPlanParams = {
       time: string;
       name: string;
       location: string;
+      address?: string;
       kind?: TripStopKind;
       stayMinutes?: number;
       arriveBy?: TripTransportMode;
@@ -222,6 +226,7 @@ function normalizeDraft(params: TripPlanParams): TripPlanDraft {
             time: stop.time,
             name,
             location,
+            address: stop.address?.trim() || undefined,
             kind: stop.kind ?? "sight",
             stayMinutes: stop.stayMinutes,
             arriveBy: stopIndex === 0 ? undefined : stop.arriveBy,

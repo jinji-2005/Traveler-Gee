@@ -13,6 +13,7 @@ import { createPoiDetailTool } from "../tools/poi-detail.js";
 import { createRegeocodeTool } from "../tools/regeocode.js";
 import { createRouteMapTool } from "../tools/route-map.js";
 import { createSearchNearbyTool } from "../tools/search-nearby.js";
+import { createSearchPlaceTool } from "../tools/search-place.js";
 import { createSearchPoiTool } from "../tools/search-poi.js";
 import { createStaticMapTool } from "../tools/static-map.js";
 import { createTripPlanTool } from "../tools/trip-plan.js";
@@ -35,6 +36,7 @@ export function createTravelTools(deps: AmapToolDeps): ToolDefinition[] {
   const destination = [
     createGeocodeTool(deps.amap),
     createRegeocodeTool(deps.amap),
+    createSearchPlaceTool(deps.amap),
     createSearchPoiTool(deps.amap),
     createSearchNearbyTool(deps.amap),
     createPoiDetailTool(deps.amap),
