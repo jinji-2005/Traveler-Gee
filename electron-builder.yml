@@ -1,0 +1,52 @@
+appId: com.travelergee.app
+productName: 奇迹行者
+copyright: Copyright © 2026 奇迹行者
+
+directories:
+  output: release
+  buildResources: build
+
+# 先不做 asar：Pi SDK 运行时会读取自身包内文件，普通目录最稳
+asar: false
+# sharp 是 N-API 预编译产物，不需要为 Electron ABI 重新编译
+npmRebuild: false
+
+files:
+  - electron/**/*
+  - dist/**/*
+  - public/**/*
+  - src/skills/**/SKILL.md
+  - package.json
+  - "!**/*.map"
+
+# 配置随包携带，主进程从 resourcesPath 读取；.env 本身仍在 .gitignore 里
+extraResources:
+  - from: .env
+    to: .env
+
+mac:
+  target:
+    - target: dmg
+      arch:
+        - arm64
+  category: public.app-category.travel
+  icon: build/icon.png
+  # 没有开发者证书，跳过签名；用户首次打开需右键「打开」
+  identity: null
+  hardenedRuntime: false
+
+dmg:
+  title: 奇迹行者 ${version}
+
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  icon: build/icon.png
+
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  shortcutName: 奇迹行者

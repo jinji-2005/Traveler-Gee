@@ -4,6 +4,7 @@
   "private": true,
   "description": "基于 Pi Agent 与高德地图 API 的出行规划智能体",
   "type": "module",
+  "main": "electron/main.cjs",
   "engines": {
     "node": ">=22.19.0"
   },
@@ -14,7 +15,12 @@
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.test.json",
     "build": "tsc",
     "start:web": "node dist/server/index.js",
-    "test": "node --import tsx --test tests/*.test.ts"
+    "test": "node --import tsx --test tests/*.test.ts",
+    "app:dev": "npm run build && electron .",
+    "app:build:mac": "npm run build && electron-builder --mac --arm64",
+    "app:build:win": "npm run build && electron-builder --win --x64",
+    "app:build:all": "npm run build && electron-builder --mac --arm64 --win --x64",
+    "icon:build": "node scripts/build-icon.mjs"
   },
   "dependencies": {
     "@earendil-works/pi-coding-agent": "1.6.1",
@@ -25,8 +31,11 @@
   "devDependencies": {
     "@types/express": "^5.0.6",
     "@types/node": "^22.15.0",
+    "electron": "^45.6.1",
+    "electron-builder": "^26.18.0",
     "puppeteer-core": "^25.19.0",
     "tsx": "^4.23.15",
     "typescript": "^5.9.0"
-  }
+  },
+  "author": "Traveler Gee"
 }
