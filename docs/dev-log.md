@@ -1270,3 +1270,29 @@ CLI 只能看文本，答辩演示需要地图、时间轴和多方案对比。�
   - 消息接口接受最多 5 个 `places`，服务端校验后拼成「用户选定地点：名称/地址/坐标（GCJ-02）」；只有地点、没有文字也能发送。
   - 前端新增 `public/place-picker.js`：输入即出候选（名称、地址、距离，键盘可选），消息框「+」与「我的位置」、方案编辑态的地址替换共用同一面板；定位被拒/超时给中文提示并自动打开手动搜索。行程停留点新增可选 `address`，随 PATCH 保存，版本冲突 409 单独提示。
 - 验证：`npm run typecheck` 通过；`npm test` 90/90（新增 10 例：归一化、坐标转换、输入提示排序与兜底、工具校验与字段裁剪、消息附件形态、PATCH 地址、两条 REST 的参数/错误码/坐标转换、消息接口前置校验）。
+
+## 2026-12-08 桌面版（Electron）
+
+**背景**
+
+Web 端要开终端、装 Node 才能用，演示和日常使用都不方便；目标是双击图标就能跑的桌面应用，覆盖 macOS 与 Windows。
+
+**变更**
+
+- 新增 `electron/main.cjs`：主进程读配置 → 在进程内 `import()` `dist/server/index.js` 起 Express → 开窗口加载本地页面；端口由系统分配，避免与本地 dev server 冲突；站内导航留在窗口，外链交给系统浏览器；启动失败显示中文错误页。
+- 新增 `electron-builder.yml`：mac dmg(arm64) + win nsis(x64)，`.env` 走 `extraResources`，`asar: false`、`npmRebuild: false`（sharp 是 N-API 预编译）。
+- 新增 `scripts/build-icon.mjs`，用品牌 SVG 生成 1024 图标；`package.json` 增加 `main` 与 `app:*` 脚本、`electron` / `electron-builder` 开发依赖。
+- 运行期产物改写到 `app.getPath("userData")/data`，App 目录保持只读。
+
+**验证**
+
+- 开发态：窗口加载正常，`/api/health` ok；窗口内完成一次真实对话，确认卡 → 方案（1 套、9 个停靠点）→ 地图与分段交通全部渲染。
+- 打包态：`.app` 启动成功，`/api/health` ok，模型有回复，输入气泡与输入内容一致。
+- 产物：`奇迹行者-0.1.0-arm64.dmg`（140 MB）、`奇迹行者 Setup 0.1.0.exe`（139 MB）；Windows 包结构已检查，未在 Windows 上实际运行。
+- `npm run typecheck`、`npm test` 111/111 通过。
+
+**待办**
+
+- 无代码签名，macOS 需右键打开、Windows 有 SmartScreen 提示。
+- 当前把 `.env` 打进包，只适合自用；对外分发要改成首次启动填写。
+- Windows 产物需要在一台 Windows 机器上实测。

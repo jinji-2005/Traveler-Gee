@@ -16,3 +16,5 @@ coverage/
 
 # 操作系统
 .DS_Store
+# 桌面端产出的安装包
+release/
